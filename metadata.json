@@ -1,0 +1,6 @@
+{
+  "name": "Trasa",
+  "description": "Socialinis vairuotojų žemėlapis su draugų automobiliais, kelio ir sektoriniais radarais, susitikimais, pokalbių streak'ais ir Android Auto.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

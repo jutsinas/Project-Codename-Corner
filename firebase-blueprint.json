@@ -1,0 +1,264 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public driver profile without PII, showing handle, display name, optional avatar, and active vehicle summary.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "handle": { "type": "string" },
+        "bio": { "type": "string" },
+        "avatarBase64": { "type": "string" },
+        "activeCarId": { "type": "string" },
+        "activeCarName": { "type": "string" },
+        "activeCarPowerKw": { "type": "integer" },
+        "activeCarColorHex": { "type": "string" },
+        "discoverable": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "handle", "activeCarName", "activeCarPowerKw", "activeCarColorHex", "discoverable", "createdAt", "updatedAt"]
+    },
+    "GarageCar": {
+      "title": "GarageCar",
+      "description": "Vehicle entry in a driver's garage with power in kW, body style, individual modification items, description, and compressed Base64 photo.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "make": { "type": "string" },
+        "model": { "type": "string" },
+        "year": { "type": "integer" },
+        "powerKw": { "type": "integer" },
+        "engineDisplacement": { "type": "string" },
+        "bodyStyle": { "type": "string", "enum": ["COUPE", "SEDAN", "WAGON", "HATCHBACK", "SUV", "MOTO"] },
+        "colorHex": { "type": "string" },
+        "plate": { "type": "string" },
+        "modItems": { "type": "array" },
+        "modsSummary": { "type": "string" },
+        "photoBase64": { "type": "string" },
+        "activeCar": { "type": "boolean" },
+        "publicVisible": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "make", "model", "year", "powerKw", "bodyStyle", "colorHex", "plate", "modsSummary", "activeCar", "publicVisible", "createdAt", "updatedAt"]
+    },
+    "DriverLocation": {
+      "title": "DriverLocation",
+      "description": "Real-time driver GPS position, live speed, and presence status (DRIVING, AT_SPOT, GARAGE) restricted strictly to allowedViewerUids.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "handle": { "type": "string" },
+        "carName": { "type": "string" },
+        "carPowerKw": { "type": "integer" },
+        "carColorHex": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "speedKmh": { "type": "integer" },
+        "heading": { "type": "number" },
+        "presenceStatus": { "type": "string", "enum": ["DRIVING", "AT_SPOT", "GARAGE"] },
+        "spotName": { "type": "string" },
+        "sharingActive": { "type": "boolean" },
+        "allowedViewerUids": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "handle", "carName", "carPowerKw", "carColorHex", "latitude", "longitude", "speedKmh", "heading", "presenceStatus", "spotName", "sharingActive", "allowedViewerUids", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Bidirectional friend connection request and accepted state between two drivers.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "requesterUid": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "requesterName": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "requesterUid", "recipientUid", "requesterName", "recipientName", "status", "createdAt", "updatedAt"]
+    },
+    "RoadAlert": {
+      "title": "RoadAlert",
+      "description": "Community road alert (speed camera, police, traffic light, road hazard, checkpoint) visible to all signed-in drivers.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string" },
+        "reporterName": { "type": "string" },
+        "reporterCar": { "type": "string" },
+        "type": { "type": "string", "enum": ["SPEED_CAMERA", "POLICE", "TRAFFIC_LIGHT", "HAZARD", "CHECKPOINT"] },
+        "note": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "confirmCount": { "type": "integer" },
+        "dismissCount": { "type": "integer" },
+        "votedUids": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "reporterName", "reporterCar", "type", "note", "latitude", "longitude", "confirmCount", "dismissCount", "votedUids", "active", "createdAt", "updatedAt"]
+    },
+    "SpeedSector": {
+      "title": "SpeedSector",
+      "description": "Average/section speed camera zone with start/end gates, curved GPS route waypoints, and speed limit for live average speed calculation.",
+      "type": "object",
+      "properties": {
+        "creatorUid": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "name": { "type": "string" },
+        "startLat": { "type": "number" },
+        "startLng": { "type": "number" },
+        "endLat": { "type": "number" },
+        "endLng": { "type": "number" },
+        "routePoints": { "type": "array" },
+        "distanceMeters": { "type": "integer" },
+        "speedLimitKmh": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorUid", "creatorName", "name", "startLat", "startLng", "endLat", "endLng", "distanceMeters", "speedLimitKmh", "active", "createdAt", "updatedAt"]
+    },
+    "CarMeet": {
+      "title": "CarMeet",
+      "description": "Automotive meet or hangout spot on the map supporting RSVP and live 'At Spot' check-ins.",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "hostCar": { "type": "string" },
+        "spotName": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "scheduledTimeLabel": { "type": "string" },
+        "attendeeUids": { "type": "array" },
+        "checkedInUids": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostUid", "hostName", "hostCar", "spotName", "title", "description", "latitude", "longitude", "scheduledTimeLabel", "attendeeUids", "checkedInUids", "active", "createdAt", "updatedAt"]
+    },
+    "ChatRoom": {
+      "title": "ChatRoom",
+      "description": "1-on-1 friend chat room tracking latest message.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "lastMessageText": { "type": "string" },
+        "lastSenderUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "lastMessageText", "lastSenderUid", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual chat message or photo inside a friend chat room with denormalized memberUids.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "photoBase64": { "type": "string" },
+        "hasPhoto": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "senderUid", "senderName", "text", "hasPhoto", "createdAt"]
+    },
+    "CarPost": {
+      "title": "CarPost",
+      "description": "Social photo post of a car with PUBLIC or FRIENDS visibility, tagged car info, caption, likes, and comment count.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
+        "authorAvatarBase64": { "type": "string" },
+        "photoBase64": { "type": "string" },
+        "caption": { "type": "string" },
+        "carId": { "type": "string" },
+        "carLabel": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "FRIENDS"] },
+        "allowedViewerUids": { "type": "array" },
+        "likedUids": { "type": "array" },
+        "commentCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "authorName", "authorHandle", "photoBase64", "caption", "carId", "carLabel", "visibility", "allowedViewerUids", "likedUids", "createdAt", "updatedAt"]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "User comment on a social car post with denormalized visibility and allowedViewerUids for rule-aligned reads.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
+        "authorAvatarBase64": { "type": "string" },
+        "text": { "type": "string" },
+        "postVisibility": { "type": "string", "enum": ["PUBLIC", "FRIENDS"] },
+        "allowedViewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorUid", "authorName", "authorHandle", "text", "postVisibility", "allowedViewerUids", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Driver public profiles without PII."
+    },
+    "/cars/{carId}": {
+      "schema": { "$ref": "#/entities/GarageCar" },
+      "description": "Driver garage vehicles with kW power, engine displacement, structured modification items, description, and optional compressed photos."
+    },
+    "/locations/{userId}": {
+      "schema": { "$ref": "#/entities/DriverLocation" },
+      "description": "Live driver GPS locations restricted strictly to allowedViewerUids."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Pending and accepted friendships between two drivers."
+    },
+    "/roadAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/RoadAlert" },
+      "description": "Community road alerts visible to all signed-in drivers."
+    },
+    "/speedSectors/{sectorId}": {
+      "schema": { "$ref": "#/entities/SpeedSector" },
+      "description": "Average/section speed camera zones with curved route points visible to all signed-in drivers."
+    },
+    "/meets/{meetId}": {
+      "schema": { "$ref": "#/entities/CarMeet" },
+      "description": "Car meets and hangout spots on the map."
+    },
+    "/chatRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/ChatRoom" },
+      "description": "Direct friend chat rooms."
+    },
+    "/chatRooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages and photos within a friend chat room."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/CarPost" },
+      "description": "Public and friends-only automotive photo posts."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/PostComment" },
+      "description": "Comments posted on automotive photo posts."
+    }
+  }
+}

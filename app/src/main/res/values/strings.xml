@@ -1,0 +1,39 @@
+<resources>
+    <string name="app_name">Trasa</string>
+    <string name="app_tagline">Gyvas draugų žemėlapis, kelio radarai ir sektorinis greitis</string>
+    <string name="auth_sign_in_google">Prisijungti su Google</string>
+    <string name="auth_signing_in">Jungiamasi…</string>
+    <string name="auth_privacy_note">Tavo lokaciją mato tik patvirtinti draugai. Kelio pranešimai matomi visiems vairuotojams.</string>
+
+    <string name="nav_map">Žemėlapis</string>
+    <string name="nav_friends">Draugai</string>
+    <string name="nav_meets">Meets</string>
+    <string name="nav_garage">Garažas</string>
+
+    <string name="hud_live_on">Gyvai</string>
+    <string name="hud_ghost_mode">Nematomas</string>
+    <string name="hud_speed_unit">km/h</string>
+    <string name="hud_avg_speed_label">VIDUTINIS</string>
+    <string name="hud_current_speed_label">DABARTINIS</string>
+    <string name="hud_limit_label">RIBA</string>
+    <string name="hud_report_button">Pranešti</string>
+    <string name="hud_enable_gps">Įjungti GPS</string>
+
+    <string name="alert_speed_camera">Fotoaparatas</string>
+    <string name="alert_police">Policija</string>
+    <string name="alert_traffic_light">Šviesos ženklas</string>
+    <string name="alert_hazard">Pavojus</string>
+    <string name="alert_checkpoint">Patikra</string>
+    <string name="alert_speed_sector">Sektorinis matuoklis</string>
+
+    <string name="status_driving">Kelyje</string>
+    <string name="status_at_spot">Spote</string>
+    <string name="status_garage">Garaže</string>
+
+    <string name="action_confirm_still_there">Dar stovi</string>
+    <string name="action_dismiss_gone">Nebėra</string>
+    <string name="action_cancel">Atšaukti</string>
+    <string name="action_save">Išsaugoti</string>
+    <string name="action_send">Siųsti</string>
+    <string name="action_sign_out">Atsijungti</string>
+</resources>

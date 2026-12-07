@@ -1,0 +1,518 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidLat(lat) {
+      return lat is number && lat >= -90.0 && lat <= 90.0;
+    }
+
+    function isValidLng(lng) {
+      return lng is number && lng >= -180.0 && lng <= 180.0;
+    }
+
+    function isStringList(listVal, minSize, maxSize) {
+      return listVal is list &&
+             listVal.size() >= minSize &&
+             listVal.size() <= maxSize &&
+             (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    // --- Entity Validators (Anti-Update-Gap) ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
+             data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 24 &&
+             data.activeCarName is string && data.activeCarName.size() <= 60 &&
+             data.activeCarPowerKw is int && data.activeCarPowerKw >= 0 && data.activeCarPowerKw <= 2500 &&
+             data.activeCarColorHex is string && data.activeCarColorHex.size() >= 4 && data.activeCarColorHex.size() <= 9 &&
+             data.discoverable is bool &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 160)) &&
+             (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 150000)) &&
+             (!('activeCarId' in data) || (data.activeCarId is string && data.activeCarId.size() <= 128)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGarageCar(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.make is string && data.make.size() >= 1 && data.make.size() <= 40 &&
+             data.model is string && data.model.size() >= 1 && data.model.size() <= 40 &&
+             data.year is int && data.year >= 1900 && data.year <= 2035 &&
+             data.powerKw is int && data.powerKw >= 1 && data.powerKw <= 2500 &&
+             (!('engineDisplacement' in data) || (data.engineDisplacement is string && data.engineDisplacement.size() <= 24)) &&
+             data.bodyStyle is string && data.bodyStyle in ['COUPE', 'SEDAN', 'WAGON', 'HATCHBACK', 'SUV', 'MOTO'] &&
+             data.colorHex is string && data.colorHex.size() >= 4 && data.colorHex.size() <= 9 &&
+             data.plate is string && data.plate.size() <= 16 &&
+             (!('modItems' in data) || isStringList(data.modItems, 0, 30)) &&
+             data.modsSummary is string && data.modsSummary.size() <= 500 &&
+             data.activeCar is bool &&
+             data.publicVisible is bool &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 150000)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDriverLocation(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
+             data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 24 &&
+             data.carName is string && data.carName.size() <= 60 &&
+             data.carPowerKw is int && data.carPowerKw >= 0 && data.carPowerKw <= 2500 &&
+             data.carColorHex is string && data.carColorHex.size() >= 4 && data.carColorHex.size() <= 9 &&
+             isValidLat(data.latitude) &&
+             isValidLng(data.longitude) &&
+             data.speedKmh is int && data.speedKmh >= 0 && data.speedKmh <= 450 &&
+             data.heading is number && data.heading >= 0.0 && data.heading <= 360.0 &&
+             data.presenceStatus is string && data.presenceStatus in ['DRIVING', 'AT_SPOT', 'GARAGE'] &&
+             data.spotName is string && data.spotName.size() <= 60 &&
+             data.sharingActive is bool &&
+             isStringList(data.allowedViewerUids, 1, 200) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFriendship(data) {
+      return isStringList(data.memberUids, 2, 2) &&
+             data.requesterUid is string && data.requesterUid.size() >= 1 && data.requesterUid.size() <= 128 &&
+             data.recipientUid is string && data.recipientUid.size() >= 1 && data.recipientUid.size() <= 128 &&
+             data.requesterUid != data.recipientUid &&
+             data.requesterUid in data.memberUids &&
+             data.recipientUid in data.memberUids &&
+             data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 40 &&
+             data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 40 &&
+             data.status is string && data.status in ['PENDING', 'ACCEPTED'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRoadAlert(data) {
+      return data.reporterUid is string && data.reporterUid.size() >= 1 && data.reporterUid.size() <= 128 &&
+             data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 40 &&
+             data.reporterCar is string && data.reporterCar.size() <= 60 &&
+             data.type is string && data.type in ['SPEED_CAMERA', 'POLICE', 'TRAFFIC_LIGHT', 'HAZARD', 'CHECKPOINT'] &&
+             data.note is string && data.note.size() <= 160 &&
+             isValidLat(data.latitude) &&
+             isValidLng(data.longitude) &&
+             data.confirmCount is int && data.confirmCount >= 0 && data.confirmCount <= 10000 &&
+             data.dismissCount is int && data.dismissCount >= 0 && data.dismissCount <= 10000 &&
+             isStringList(data.votedUids, 0, 500) &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSpeedSector(data) {
+      return data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
+             data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 40 &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+             isValidLat(data.startLat) &&
+             isValidLng(data.startLng) &&
+             isValidLat(data.endLat) &&
+             isValidLng(data.endLng) &&
+             (!('routePoints' in data) || isStringList(data.routePoints, 0, 250)) &&
+             data.distanceMeters is int && data.distanceMeters >= 50 && data.distanceMeters <= 100000 &&
+             data.speedLimitKmh is int && data.speedLimitKmh >= 20 && data.speedLimitKmh <= 150 &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCarMeet(data) {
+      return data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 40 &&
+             data.hostCar is string && data.hostCar.size() <= 60 &&
+             data.spotName is string && data.spotName.size() >= 2 && data.spotName.size() <= 60 &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
+             data.description is string && data.description.size() <= 240 &&
+             isValidLat(data.latitude) &&
+             isValidLng(data.longitude) &&
+             data.scheduledTimeLabel is string && data.scheduledTimeLabel.size() >= 1 && data.scheduledTimeLabel.size() <= 40 &&
+             isStringList(data.attendeeUids, 0, 300) &&
+             isStringList(data.checkedInUids, 0, 300) &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatRoom(data) {
+      return isStringList(data.memberUids, 2, 2) &&
+             data.lastMessageText is string && data.lastMessageText.size() <= 240 &&
+             data.lastSenderUid is string && data.lastSenderUid.size() <= 128 &&
+             (!('streakCount' in data) || (data.streakCount is int && data.streakCount >= 0 && data.streakCount <= 10000)) &&
+             (!('lastStreakDate' in data) || (data.lastStreakDate is string && data.lastStreakDate.size() <= 16)) &&
+             (!('lastPhotoDateByUid' in data) || (data.lastPhotoDateByUid is map && data.lastPhotoDateByUid.size() <= 2)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatMessage(data) {
+      return isStringList(data.memberUids, 2, 2) &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 40 &&
+             data.text is string && data.text.size() <= 400 &&
+             data.hasPhoto is bool &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 150000)) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidCarPost(data) {
+      return data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40 &&
+             data.authorHandle is string && data.authorHandle.size() >= 2 && data.authorHandle.size() <= 24 &&
+             (!('authorAvatarBase64' in data) || (data.authorAvatarBase64 is string && data.authorAvatarBase64.size() <= 150000)) &&
+             data.photoBase64 is string && data.photoBase64.size() >= 10 && data.photoBase64.size() <= 150000 &&
+             data.caption is string && data.caption.size() <= 300 &&
+             data.carId is string && data.carId.size() <= 128 &&
+             data.carLabel is string && data.carLabel.size() <= 80 &&
+             data.visibility is string && data.visibility in ['PUBLIC', 'FRIENDS'] &&
+             isStringList(data.allowedViewerUids, 1, 200) &&
+             isStringList(data.likedUids, 0, 500) &&
+             (!('commentCount' in data) || (data.commentCount is int && data.commentCount >= 0 && data.commentCount <= 100000)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPostComment(data) {
+      return data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 &&
+             data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40 &&
+             data.authorHandle is string && data.authorHandle.size() >= 2 && data.authorHandle.size() <= 24 &&
+             (!('authorAvatarBase64' in data) || (data.authorAvatarBase64 is string && data.authorAvatarBase64.size() <= 150000)) &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 300 &&
+             data.postVisibility is string && data.postVisibility in ['PUBLIC', 'FRIENDS'] &&
+             isStringList(data.allowedViewerUids, 1, 200) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- Collection 1: Driver Public Profiles (No PII) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) &&
+                    (resource == null || request.auth.uid == userId || existing().discoverable == true);
+      allow list: if isSignedIn() &&
+                     (existing().userId == request.auth.uid || existing().discoverable == true);
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'handle', 'activeCarName', 'activeCarPowerKw', 'activeCarColorHex', 'discoverable', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'bio', 'avatarBase64', 'activeCarId', 'activeCarName', 'activeCarPowerKw', 'activeCarColorHex', 'discoverable', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'bio', 'avatarBase64', 'activeCarId', 'activeCarName', 'activeCarPowerKw', 'activeCarColorHex', 'discoverable', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- Collection 2: Garage Vehicles (kW power, modItems + description + compressed photo) ---
+    match /cars/{carId} {
+      allow get: if isSignedIn() && isValidId(carId) &&
+                    (existing().ownerUid == request.auth.uid || existing().publicVisible == true);
+      allow list: if isSignedIn() &&
+                     (existing().ownerUid == request.auth.uid || existing().publicVisible == true);
+
+      allow create: if isSignedIn() &&
+                       isValidId(carId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll(['ownerUid', 'make', 'model', 'year', 'powerKw', 'bodyStyle', 'colorHex', 'plate', 'modsSummary', 'activeCar', 'publicVisible', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'make', 'model', 'year', 'powerKw', 'engineDisplacement', 'bodyStyle', 'colorHex', 'plate', 'modItems', 'modsSummary', 'photoBase64', 'activeCar', 'publicVisible', 'createdAt', 'updatedAt']) &&
+                       isValidGarageCar(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(carId) &&
+                       isValidGarageCar(incoming()) &&
+                       existing().ownerUid == request.auth.uid &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['make', 'model', 'year', 'powerKw', 'engineDisplacement', 'bodyStyle', 'colorHex', 'plate', 'modItems', 'modsSummary', 'photoBase64', 'activeCar', 'publicVisible', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(carId) && existing().ownerUid == request.auth.uid;
+    }
+
+    // --- Collection 3: Live Driver Locations (STRICTLY FRIENDS-ONLY) ---
+    match /locations/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) &&
+                    (request.auth.uid == userId || request.auth.uid in existing().allowedViewerUids);
+      allow list: if isSignedIn() &&
+                     request.auth.uid in existing().allowedViewerUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       request.auth.uid in incoming().allowedViewerUids &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'handle', 'carName', 'carPowerKw', 'carColorHex', 'latitude', 'longitude', 'speedKmh', 'heading', 'presenceStatus', 'spotName', 'sharingActive', 'allowedViewerUids', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'carName', 'carPowerKw', 'carColorHex', 'latitude', 'longitude', 'speedKmh', 'heading', 'presenceStatus', 'spotName', 'sharingActive', 'allowedViewerUids', 'updatedAt']) &&
+                       isValidDriverLocation(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidDriverLocation(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       request.auth.uid in incoming().allowedViewerUids &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'carName', 'carPowerKw', 'carColorHex', 'latitude', 'longitude', 'speedKmh', 'heading', 'presenceStatus', 'spotName', 'sharingActive', 'allowedViewerUids', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- Collection 4: Friendships ---
+    match /friendships/{friendshipId} {
+      allow get: if isSignedIn() && isValidId(friendshipId) &&
+                    request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() &&
+                     request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(friendshipId) &&
+                       incoming().requesterUid == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll(['memberUids', 'requesterUid', 'recipientUid', 'requesterName', 'recipientName', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['memberUids', 'requesterUid', 'recipientUid', 'requesterName', 'recipientName', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidFriendship(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(friendshipId) &&
+                       isValidFriendship(incoming()) &&
+                       existing().status == 'PENDING' &&
+                       incoming().status == 'ACCEPTED' &&
+                       request.auth.uid == existing().recipientUid &&
+                       incoming().memberUids == existing().memberUids &&
+                       incoming().requesterUid == existing().requesterUid &&
+                       incoming().recipientUid == existing().recipientUid &&
+                       incoming().requesterName == existing().requesterName &&
+                       incoming().recipientName == existing().recipientName &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().memberUids;
+    }
+
+    // --- Collection 5: Community Road Alerts (Visible to all drivers) ---
+    match /roadAlerts/{alertId} {
+      allow get: if isSignedIn() && isValidId(alertId) &&
+                    (existing().active == true || existing().reporterUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+                     (existing().active == true || existing().reporterUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(alertId) &&
+                       incoming().reporterUid == request.auth.uid &&
+                       incoming().active == true &&
+                       incoming().confirmCount == 1 &&
+                       incoming().dismissCount == 0 &&
+                       incoming().keys().hasAll(['reporterUid', 'reporterName', 'reporterCar', 'type', 'note', 'latitude', 'longitude', 'confirmCount', 'dismissCount', 'votedUids', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['reporterUid', 'reporterName', 'reporterCar', 'type', 'note', 'latitude', 'longitude', 'confirmCount', 'dismissCount', 'votedUids', 'active', 'createdAt', 'updatedAt']) &&
+                       isValidRoadAlert(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(alertId) &&
+                       isValidRoadAlert(incoming()) &&
+                       incoming().reporterUid == existing().reporterUid &&
+                       incoming().type == existing().type &&
+                       incoming().latitude == existing().latitude &&
+                       incoming().longitude == existing().longitude &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (existing().reporterUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['note', 'active', 'updatedAt'])) ||
+                         (existing().active == true &&
+                          !(request.auth.uid in existing().votedUids) &&
+                          request.auth.uid in incoming().votedUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['confirmCount', 'dismissCount', 'votedUids', 'active', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(alertId) && existing().reporterUid == request.auth.uid;
+    }
+
+    // --- Collection 6: Average / Section Speed Camera Zones ---
+    match /speedSectors/{sectorId} {
+      allow get: if isSignedIn() && isValidId(sectorId) &&
+                    (existing().active == true || existing().creatorUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+                     (existing().active == true || existing().creatorUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(sectorId) &&
+                       incoming().creatorUid == request.auth.uid &&
+                       incoming().active == true &&
+                       incoming().keys().hasAll(['creatorUid', 'creatorName', 'name', 'startLat', 'startLng', 'endLat', 'endLng', 'distanceMeters', 'speedLimitKmh', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['creatorUid', 'creatorName', 'name', 'startLat', 'startLng', 'endLat', 'endLng', 'routePoints', 'distanceMeters', 'speedLimitKmh', 'active', 'createdAt', 'updatedAt']) &&
+                       isValidSpeedSector(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(sectorId) &&
+                       isValidSpeedSector(incoming()) &&
+                       existing().creatorUid == request.auth.uid &&
+                       incoming().creatorUid == existing().creatorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'speedLimitKmh', 'active', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(sectorId) && existing().creatorUid == request.auth.uid;
+    }
+
+    // --- Collection 7: Car Meets & Spots ---
+    match /meets/{meetId} {
+      allow get: if isSignedIn() && isValidId(meetId) &&
+                    (existing().active == true || existing().hostUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+                     (existing().active == true || existing().hostUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(meetId) &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().active == true &&
+                       incoming().keys().hasAll(['hostUid', 'hostName', 'hostCar', 'spotName', 'title', 'description', 'latitude', 'longitude', 'scheduledTimeLabel', 'attendeeUids', 'checkedInUids', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['hostUid', 'hostName', 'hostCar', 'spotName', 'title', 'description', 'latitude', 'longitude', 'scheduledTimeLabel', 'attendeeUids', 'checkedInUids', 'active', 'createdAt', 'updatedAt']) &&
+                       isValidCarMeet(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(meetId) &&
+                       isValidCarMeet(incoming()) &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (existing().hostUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'spotName', 'description', 'scheduledTimeLabel', 'active', 'updatedAt'])) ||
+                         (existing().active == true &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['attendeeUids', 'checkedInUids', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(meetId) && existing().hostUid == request.auth.uid;
+    }
+
+    // --- Collection 8: Direct Friend Chat Rooms & Messages (Fixed first-message room get!) ---
+    match /chatRooms/{roomId} {
+      allow get: if isSignedIn() && isValidId(roomId) &&
+                    (resource == null || request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn() &&
+                     request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().keys().hasAll(['memberUids', 'lastMessageText', 'lastSenderUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['memberUids', 'lastMessageText', 'lastSenderUid', 'streakCount', 'lastStreakDate', 'lastPhotoDateByUid', 'createdAt', 'updatedAt']) &&
+                       isValidChatRoom(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       isValidChatRoom(incoming()) &&
+                       request.auth.uid in existing().memberUids &&
+                       incoming().memberUids == existing().memberUids &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastSenderUid', 'streakCount', 'lastStreakDate', 'lastPhotoDateByUid', 'updatedAt']);
+
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(messageId) &&
+                      request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && isValidId(roomId) &&
+                       request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(roomId) &&
+                         isValidId(messageId) &&
+                         incoming().senderUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().keys().hasAll(['memberUids', 'senderUid', 'senderName', 'text', 'hasPhoto', 'createdAt']) &&
+                         incoming().keys().hasOnly(['memberUids', 'senderUid', 'senderName', 'text', 'photoBase64', 'hasPhoto', 'createdAt']) &&
+                         isValidChatMessage(incoming());
+
+        allow update, delete: if false;
+      }
+    }
+
+    // --- Collection 9: Social Car Posts (PUBLIC or FRIENDS-ONLY) ---
+    match /posts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId) &&
+                    (existing().visibility == 'PUBLIC' ||
+                     existing().authorUid == request.auth.uid ||
+                     request.auth.uid in existing().allowedViewerUids);
+      allow list: if isSignedIn() &&
+                     (existing().visibility == 'PUBLIC' ||
+                      existing().authorUid == request.auth.uid ||
+                      request.auth.uid in existing().allowedViewerUids);
+
+      allow create: if isSignedIn() &&
+                       isValidId(postId) &&
+                       incoming().authorUid == request.auth.uid &&
+                       request.auth.uid in incoming().allowedViewerUids &&
+                       incoming().likedUids.size() == 0 &&
+                       incoming().keys().hasAll(['authorUid', 'authorName', 'authorHandle', 'photoBase64', 'caption', 'carId', 'carLabel', 'visibility', 'allowedViewerUids', 'likedUids', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['authorUid', 'authorName', 'authorHandle', 'authorAvatarBase64', 'photoBase64', 'caption', 'carId', 'carLabel', 'visibility', 'allowedViewerUids', 'likedUids', 'commentCount', 'createdAt', 'updatedAt']) &&
+                       isValidCarPost(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(postId) &&
+                       isValidCarPost(incoming()) &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().photoBase64 == existing().photoBase64 &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (existing().authorUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'carId', 'carLabel', 'visibility', 'allowedViewerUids', 'updatedAt'])) ||
+                         ((existing().visibility == 'PUBLIC' || request.auth.uid in existing().allowedViewerUids) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['likedUids', 'commentCount', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(postId) && existing().authorUid == request.auth.uid;
+
+      match /comments/{commentId} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(commentId) &&
+                      (existing().postVisibility == 'PUBLIC' ||
+                       existing().authorUid == request.auth.uid ||
+                       request.auth.uid in existing().allowedViewerUids);
+        allow list: if isSignedIn() && isValidId(postId) &&
+                       (existing().postVisibility == 'PUBLIC' ||
+                        existing().authorUid == request.auth.uid ||
+                        request.auth.uid in existing().allowedViewerUids);
+
+        allow create: if isSignedIn() &&
+                         isValidId(postId) &&
+                         isValidId(commentId) &&
+                         incoming().postId == postId &&
+                         incoming().authorUid == request.auth.uid &&
+                         (incoming().postVisibility == 'PUBLIC' || request.auth.uid in incoming().allowedViewerUids) &&
+                         incoming().keys().hasAll(['postId', 'authorUid', 'authorName', 'authorHandle', 'text', 'postVisibility', 'allowedViewerUids', 'createdAt']) &&
+                         incoming().keys().hasOnly(['postId', 'authorUid', 'authorName', 'authorHandle', 'authorAvatarBase64', 'text', 'postVisibility', 'allowedViewerUids', 'createdAt']) &&
+                         isValidPostComment(incoming());
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(postId) && isValidId(commentId) &&
+                         existing().authorUid == request.auth.uid;
+      }
+    }
+  }
+}
