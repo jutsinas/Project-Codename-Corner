@@ -103,7 +103,7 @@ Aplanke [`/server`](server/README.md) paruoštas pilnas **Docker Compose** paket
 
 ---
 
-## Technologijos ir paleidimas
+## Technologijos, automatinis APK kūrimas ir paleidimas
 
 | Sritis | Sprendimas |
 | :--- | :--- |
@@ -112,6 +112,13 @@ Aplanke [`/server`](server/README.md) paruoštas pilnas **Docker Compose** paket
 | **Duomenys ir autentifikacija** | Firebase Firestore (realaus laiko sinchronizacija ir saugumo taisyklės), Firebase Auth + Google Sign-In (`Credential Manager`) |
 | **Kamera ir medija** | CameraX (`camera-core`, `camera-camera2`, `camera-lifecycle`, `camera-view`), Android Photo Picker, Coil |
 | **Automobilio ekranas** | Android for Cars App Library (`androidx.car.app` — navigacijos sąsaja) |
+| **CI/CD (GitHub Actions)** | `.github/workflows/build-apk.yml` — automatinis `TRASA-latest.apk` sukompiliavimas ir paskelbimas į **GitHub Releases** po kiekvieno pakeitimo |
+
+### Automatinis APK sukompiliavimas per GitHub Actions
+Kiekvieną kartą įkėlus pakeitimus į `main` arba `master` šaką, GitHub Actions (`.github/workflows/build-apk.yml`) automatiškai:
+1. Atstato projekto parašo raktą iš `debug.keystore.base64` (kad išliktų suderinamas **Google Sign-In** ir galėtum atnaujinti programėlę telefone be perrašymo).
+2. Sukompiliuoja naujausią **`TRASA-latest.apk`**.
+3. Paskelbia jį repozitorijos **Releases** (`latest`) skiltyje ir **Actions → Artifacts** sąraše.
 
 ---
 
