@@ -1,10 +1,10 @@
-# TRASA – Nuosavas kompiuterio serveris be jokių limitų
+# TRASA - Nuosavas kompiuterio serveris be jokių limitų
 
 Šiame `server/` aplanke yra visi reikalingi failai, kad ant savo kompiuterio (Windows, Linux arba macOS) pasileistumėte **pilną Lietuvos TRASA žemėlapių, greičio limitų ir maršrutų serverį** be jokių viešų API apribojimų:
 
-1. **OSRM Lietuvos maršrutų serveris (`trasa-osrm`)** – akimirksniu skaičiuoja maršrutus, perskaičiuoja nukrypus nuo kelio ir prilipdo GPS lokaciją prie kelio (`Road-Snapping`).
-2. **Overpass Lietuvos greičio limitų ir POI serveris (`trasa-overpass`)** – neribotai teikia Lietuvos kelių greičio limitus (`maxspeed`), savitarnos bei automatines plovyklas, degalines ir stovėjimo aikšteles.
-3. **Žemėlapio plytelių ir adresų paieškos spartintuvas (`trasa-gateway`)** – išsaugo žemėlapio plyteles kompiuterio diske (iki 10 GB), todėl žemėlapis užsikrauna akimirksniu ir niekada neblokuojamas.
+1. **OSRM Lietuvos maršrutų serveris (`trasa-osrm`)** - akimirksniu skaičiuoja maršrutus, perskaičiuoja nukrypus nuo kelio ir prilipdo GPS lokaciją prie kelio (`Road-Snapping`).
+2. **Overpass Lietuvos greičio limitų ir POI serveris (`trasa-overpass`)** - neribotai teikia Lietuvos kelių greičio limitus (`maxspeed`), savitarnos bei automatines plovyklas, degalines ir stovėjimo aikšteles.
+3. **Žemėlapio plytelių ir adresų paieškos spartintuvas (`trasa-gateway`)** - išsaugo žemėlapio plyteles kompiuterio diske (iki 10 GB), todėl žemėlapis užsikrauna akimirksniu ir niekada neblokuojamas.
 
 ---
 

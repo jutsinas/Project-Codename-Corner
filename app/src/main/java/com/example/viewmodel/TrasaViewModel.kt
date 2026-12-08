@@ -1267,7 +1267,7 @@ class TrasaViewModel(
         _snackbarMessage.value = if (active) {
             "Lokacija matoma tik tavo draugams"
         } else {
-            "Nematomas režimas įjungtas — draugai nemato tavo vietos"
+            "Nematomas režimas įjungtas - draugai nemato tavo vietos"
         }
         viewModelScope.launch { syncMyLocationToCloud(force = true) }
     }
@@ -1371,7 +1371,7 @@ class TrasaViewModel(
     fun startSectorRecording() {
         val t = _telemetry.value
         _sectorRecordingPoints.value = listOf(t.latitude to t.longitude)
-        _snackbarMessage.value = "Sektoriaus pradžia pažymėta dabartinėje GPS vietoje — važiuok ir paspausk „Baigti“"
+        _snackbarMessage.value = "Sektoriaus pradžia pažymėta dabartinėje GPS vietoje - važiuok ir paspausk „Baigti“"
     }
 
     fun cancelSectorRecording() {
@@ -1581,7 +1581,7 @@ class TrasaViewModel(
         viewModelScope.launch {
             val res = repository.acceptFriendRequest(friendship.id)
             _snackbarMessage.value = if (res.isSuccess) {
-                "Draugystė patvirtinta — dabar matote vienas kito lokacijas"
+                "Draugystė patvirtinta - dabar matote vienas kito lokacijas"
             } else {
                 res.exceptionOrNull()?.localizedMessage ?: "Nepavyko patvirtinti"
             }

@@ -204,7 +204,7 @@ fun FriendsScreen(
                         Spacer(Modifier.height(8.dp))
                         Text("Dar neturi pridėtų draugų", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                         Text(
-                            "Surask draugus apačioje ir išsiųsk kvietimą — tik patvirtinti draugai matys tavo lokaciją.",
+                            "Surask draugus apačioje ir išsiųsk kvietimą - tik patvirtinti draugai matys tavo lokaciją.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )

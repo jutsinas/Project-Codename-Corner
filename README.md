@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="app/src/main/res/drawable/img_auth_hero_1796511546195.jpg" alt="Trasa — Tamsus naktinis autosporto žemėlapis" width="100%" />
+<img src="app/src/main/res/drawable/img_auth_hero_1796511546195.jpg" alt="Trasa - Tamsus naktinis autosporto žemėlapis" width="100%" />
 
 # TRASA
 
@@ -17,7 +17,7 @@
 [Nuosavas serveris be limitų](#-nuosavas-serveris-be-limitų-self-hosted) •
 [Dizaino sistema](#-dizaino-sistema-dark-night-motorsport) •
 [Ekrano nuotraukos](#-ekrano-nuotraukos) •
-[Technologijos](#-technologijos-ir-paleidimas) •
+[Technologijos](#-technologijos-automatinis-apk-kūrimas-ir-paleidimas) •
 [Roadmap](#-tolimesni-planai-roadmap)
 
 </div>
@@ -35,44 +35,44 @@ Stebėk tik patvirtintų draugų lokacijas žemėlapyje (net ir užrakinus telef
 ## Pagrindinės funkcijos
 
 ### Waze stiliaus 3D navigacija, prilipimas prie kelio ir KTVIS matuokliai
-- **Tamsus OpenStreetMap žemėlapis be API raktų** — naktiniam važiavimui pritaikyta spalvų schema su sklandžiu („nespyruokliuojančiu“) braukimu, kompaso ir GPS trajektorijos krypties nuspėjimu (vaizdas nesisukinėja esant netikslumams).
-- **Nuolatinis prilipimas prie kelio (*Road Snapping*)** — automobilio žymeklis prilipdomas prie realios kelio geometrijos tiek važiuojant su nustatytu maršrutu, tiek laisvo važiavimo režime, kartu su Kalman greičio ir krypties nuspėjimu.
-- **Išmanus priartinimas pagal greitį ir posūkius** — žemėlapis automatiškai priartėja lėtėjant arba artėjant prie maršruto posūkio / manevro (`≤ 380 m`), ir nutolsta važiuojant didesniu greičiu magistralėje.
-- **Waze apatinė ETA juosta** — spidometras ir mygtukas **Pranešti** išdėstyti virš ETA juostos, kad niekada nebūtų uždengti. Paspaudus ant ETA centro atsidaro **alternatyvūs maršrutai**, o šalia esantis paieškos mygtukas leidžia **pridėti tarpinę stotelę** arba pakeisti kelionės tikslą.
-- **Automatinis maršruto perskaičiavimas** — nukrypus nuo maršruto trajektorijos, OSRM automatiškai perskaičiuoja kelią ir iškart atnaujina greičio ribas.
-- **Pranešimai kelyje su artėjimo juosta** — artėjant prie pranešimo (*Policija*, *Radaras*, *Pavojus*, *Reidas*), viršuje parodoma Waze tipo artėjimo kortelė su atstumu, kuri pravažiavus po trumpo laiko automatiškai užsidaro.
-- **Oficiali Lietuvos KTVIS (*Via Lietuva*) + OSRM integracija** — tiesioginis stacionarių greičio matuoklių ir sektorinių atkarpų įkėlimas iš `gis.ktvis.lt`. Jei KTVIS nepateikia atkarpos greičio limito, jis automatiškai nustatomas pagal **OSRM** maršruto greičio profilį, kelio numerį (`A1`–`A21`, krašto ir rajoniniai keliai) bei OpenStreetMap `maxspeed` duomenis.
+- **Tamsus OpenStreetMap žemėlapis be API raktų** - naktiniam važiavimui pritaikyta spalvų schema su sklandžiu („nespyruokliuojančiu“) braukimu, kompaso ir GPS trajektorijos krypties nuspėjimu (vaizdas nesisukinėja esant netikslumams).
+- **Nuolatinis prilipimas prie kelio (*Road Snapping*)** - automobilio žymeklis prilipdomas prie realios kelio geometrijos tiek važiuojant su nustatytu maršrutu, tiek laisvo važiavimo režime, kartu su Kalman greičio ir krypties nuspėjimu.
+- **Išmanus priartinimas pagal greitį ir posūkius** - žemėlapis automatiškai priartėja lėtėjant arba artėjant prie maršruto posūkio / manevro (`≤ 380 m`), ir nutolsta važiuojant didesniu greičiu magistralėje.
+- **Waze apatinė ETA juosta** - spidometras ir mygtukas **Pranešti** išdėstyti virš ETA juostos, kad niekada nebūtų uždengti. Paspaudus ant ETA centro atsidaro **alternatyvūs maršrutai**, o šalia esantis paieškos mygtukas leidžia **pridėti tarpinę stotelę** arba pakeisti kelionės tikslą.
+- **Automatinis maršruto perskaičiavimas** - nukrypus nuo maršruto trajektorijos, OSRM automatiškai perskaičiuoja kelią ir iškart atnaujina greičio ribas.
+- **Pranešimai kelyje su artėjimo juosta** - artėjant prie pranešimo (*Policija*, *Radaras*, *Pavojus*, *Reidas*), viršuje parodoma Waze tipo artėjimo kortelė su atstumu, kuri pravažiavus po trumpo laiko automatiškai užsidaro.
+- **Oficiali Lietuvos KTVIS (*Via Lietuva*) + OSRM integracija** - tiesioginis stacionarių greičio matuoklių ir sektorinių atkarpų įkėlimas iš `gis.ktvis.lt`. Jei KTVIS nepateikia atkarpos greičio limito, jis automatiškai nustatomas pagal **OSRM** maršruto greičio profilį, kelio numerį (`A1`-`A21`, krašto ir rajoniniai keliai) bei OpenStreetMap `maxspeed` duomenis.
 
 ### Sektorinis (vidutinio greičio) matavimas
-- **Realus GPS posūkių įrašymas** — paspaudus *Pranešti → Sektorinis matuoklis*, pradžia pažymima dabartinėje GPS vietoje, važiuojant fiksuojami tarpiniai posūkių taškai, o paspaudus **Baigti** sektorius išsaugomas. Vartotojai gali redaguoti arba pašalinti savo sukurtus sektorius.
-- **Gyvas vidutinio greičio HUD** — važiuojant per sektorių rodomas dabartinis greitis, vidutinis greitis, likęs atstumas ir spalvinis įspėjimas:
-  - 🟢 **Žalia** — vidutinis greitis neviršija ribos.
-  - 🟡 **Geltona** — riba viršyta iki **+10 km/h**.
-  - 🔴🔵 **Mirksinti raudona / mėlyna** — pavojingas viršijimas **> +10 km/h**.
-- **Sektoriaus pabaigos suvestinė su laikmačiu** — pravažiavus atkarpą parodomas galutinis vidutinis greitis, o mygtukas **„Supratau“** turi pildymo juostą (*loading bar*), kuriai užsipildžius (po 8 sek.) lentelė išsijungia automatiškai.
+- **Realus GPS posūkių įrašymas** - paspaudus *Pranešti → Sektorinis matuoklis*, pradžia pažymima dabartinėje GPS vietoje, važiuojant fiksuojami tarpiniai posūkių taškai, o paspaudus **Baigti** sektorius išsaugomas. Vartotojai gali redaguoti arba pašalinti savo sukurtus sektorius.
+- **Gyvas vidutinio greičio HUD** - važiuojant per sektorių rodomas dabartinis greitis, vidutinis greitis, likęs atstumas ir spalvinis įspėjimas:
+  - 🟢 **Žalia** - vidutinis greitis neviršija ribos.
+  - 🟡 **Geltona** - riba viršyta iki **+10 km/h**.
+  - 🔴🔵 **Mirksinti raudona / mėlyna** - pavojingas viršijimas **> +10 km/h**.
+- **Sektoriaus pabaigos suvestinė su laikmačiu** - pravažiavus atkarpą parodomas galutinis vidutinis greitis, o mygtukas **„Supratau“** turi pildymo juostą (*loading bar*), kuriai užsipildžius (po 8 sek.) lentelė išsijungia automatiškai.
 
 ### Draugai, foninė lokacija, Namų ir Garažo vietos
-- **Foninis lokacijos atnaujinimas** — įjungus lokacijos dalinimąsi (*Gyvai*), specialus `ForegroundService` atnaujina tavo lokaciją draugams net ir užrakinus telefoną ar išjungus ekraną.
-- **Aiškios draugų žymės žemėlapyje** — prie draugo lokacijos žemėlapyje ir paspaudus ant žymeklio rodomas tik draugo **vardas bei automobilio markė su modeliu**.
-- **Namų ir Garažo lokacijos** — kuriant paskyrą arba profilio nustatymuose galima nurodyti savo **Namų** ir **Garažo** vietas pagal GPS, įvedus adresą arba **pasirinkus tašką tiesiai interaktyviame žemėlapyje**. Kai esi 160 m spinduliu, draugams automatiškai rodoma būsena `Namuose` arba `Garaže`.
+- **Foninis lokacijos atnaujinimas** - įjungus lokacijos dalinimąsi (*Gyvai*), specialus `ForegroundService` atnaujina tavo lokaciją draugams net ir užrakinus telefoną ar išjungus ekraną.
+- **Aiškios draugų žymės žemėlapyje** - prie draugo lokacijos žemėlapyje ir paspaudus ant žymeklio rodomas tik draugo **vardas bei automobilio markė su modeliu**.
+- **Namų ir Garažo lokacijos** - kuriant paskyrą arba profilio nustatymuose galima nurodyti savo **Namų** ir **Garažo** vietas pagal GPS, įvedus adresą arba **pasirinkus tašką tiesiai interaktyviame žemėlapyje**. Kai esi 160 m spinduliu, draugams automatiškai rodoma būsena `Namuose` arba `Garaže`.
 
 ### Postai su kitų vairuotojų ir jų automobilių žymėjimu (Taginimu)
-- **Vidinė CameraX kamera** — fotografavimas vyksta tiesiogiai programėlėje.
-- **Vairuotojų ir automobilių žymėjimas (*Tagging*)** — kuriant postą galima pažymėti ne tik savo automobilį, bet ir **kitus vairuotojus (`@handle`) bei jų automobilius** (arba įvesti papildomą pastebėtą automobilį). Paspaudus ant pažymėto vairuotojo žymos po postu, iškart atsidaro jo profilis.
-- **Patinka ir komentarai** — realaus laiko paspaudimai „Patinka“ ir komentarai po kiekvienu postu.
+- **Vidinė CameraX kamera** - fotografavimas vyksta tiesiogiai programėlėje.
+- **Vairuotojų ir automobilių žymėjimas (*Tagging*)** - kuriant postą galima pažymėti ne tik savo automobilį, bet ir **kitus vairuotojus (`@handle`) bei jų automobilius** (arba įvesti papildomą pastebėtą automobilį). Paspaudus ant pažymėto vairuotojo žymos po postu, iškart atsidaro jo profilis.
+- **Patinka ir komentarai** - realaus laiko paspaudimai „Patinka“ ir komentarai po kiekvienu postu.
 
 ### Automobilių susitikimai (Meets / Spotai), Admin skiltis ir Android Auto
-- **Automatinis „Aš spote!“ fiksavimas** — atvykus į aktyvaus susitikimo vietą (`≤ 180 m`), programėlė automatiškai pažymi tavo dalyvavimą („Aš spote!“).
-- **Admin valdymo panelė (su PIN apsauga)** — administratoriaus paskyrai Garaže pasiekiamas slaptas valdymo meniu su interaktyviu žemėlapiu, leidžiantis redaguoti arba trinti pranešimus ir sektorius, **ištrinti ir iš naujo sinchronizuoti KTVIS radarus**, bei **pridėti ar keisti kelio greičio limitų zonas**.
-- **Android Auto (tik navigacija)** — automobilio ekrane veikia švari, tik navigacijai ir kelionės tikslo paieškai skirta sąsaja, o visos socialinės ir bendruomenės funkcijos lieka telefone.
+- **Automatinis „Aš spote!“ fiksavimas** - atvykus į aktyvaus susitikimo vietą (`≤ 180 m`), programėlė automatiškai pažymi tavo dalyvavimą („Aš spote!“).
+- **Admin valdymo panelė (su PIN apsauga)** - administratoriaus paskyrai Garaže pasiekiamas slaptas valdymo meniu su interaktyviu žemėlapiu, leidžiantis redaguoti arba trinti pranešimus ir sektorius, **ištrinti ir iš naujo sinchronizuoti KTVIS radarus**, bei **pridėti ar keisti kelio greičio limitų zonas**.
+- **Android Auto (tik navigacija)** - automobilio ekrane veikia švari, tik navigacijai ir kelionės tikslo paieškai skirta sąsaja, o visos socialinės ir bendruomenės funkcijos lieka telefone.
 
 ---
 
 ## Nuosavas serveris be limitų (Self-Hosted)
 
-Aplanke [`/server`](server/README.md) paruoštas pilnas **Docker Compose** paketas (`docker-compose.yml`, `start-trasa-server.bat`, `start-trasa-server.sh`, `nginx.conf`), kurį gali paleisti savo kompiuteryje (Windows / Linux / macOS):
-- **OSRM** (`:5000`) — greitas Lietuvos kelių maršrutų, prilipimo prie kelio ir greičio limitų serveris be viešų limitų.
-- **Overpass API** (`:8080`) — greičio ribų (`maxspeed`), plovyklų, degalinių ir aikštelių paieška be vėlavimų.
+Aplanke [`/server`](server/README_SERVERIS.md) paruoštas pilnas **Docker Compose** paketas (`docker-compose.yml`, `PALEISTI_SERVERI_WINDOWS.bat`, `paleisti_serveri_linux_mac.sh`, `nginx.conf`), kurį gali paleisti savo kompiuteryje (Windows / Linux / macOS):
+- **OSRM** (`:5000`) - greitas Lietuvos kelių maršrutų, prilipimo prie kelio ir greičio limitų serveris be viešų limitų.
+- **Overpass API** (`:8080`) - greičio ribų (`maxspeed`), plovyklų, degalinių ir aikštelių paieška be vėlavimų.
 - Programėlės *Garažas → Nuosavas TRASA serveris* lange pakanka įvesti savo kompiuterio IP adresą.
 
 ---
@@ -111,8 +111,8 @@ Aplanke [`/server`](server/README.md) paruoštas pilnas **Docker Compose** paket
 | **Žemėlapiai, maršrutai ir telemetrija** | OpenStreetMap (MapLibre/Canvas 3D kamera), OSRM maršrutai ir greičio profiliai, Overpass POI/maxspeed, Fused Location + Rotation Vector kompasas, KTVIS ArcGIS REST |
 | **Duomenys ir autentifikacija** | Firebase Firestore (realaus laiko sinchronizacija ir saugumo taisyklės), Firebase Auth + Google Sign-In (`Credential Manager`) |
 | **Kamera ir medija** | CameraX (`camera-core`, `camera-camera2`, `camera-lifecycle`, `camera-view`), Android Photo Picker, Coil |
-| **Automobilio ekranas** | Android for Cars App Library (`androidx.car.app` — navigacijos sąsaja) |
-| **CI/CD (GitHub Actions)** | `.github/workflows/build-apk.yml` — automatinis `TRASA-latest.apk` sukompiliavimas ir paskelbimas į **GitHub Releases** po kiekvieno pakeitimo |
+| **Automobilio ekranas** | Android for Cars App Library (`androidx.car.app` - navigacijos sąsaja) |
+| **CI/CD (GitHub Actions)** | `.github/workflows/build-apk.yml` - automatinis `TRASA-latest.apk` sukompiliavimas ir paskelbimas į **GitHub Releases** po kiekvieno pakeitimo |
 
 ### Automatinis APK sukompiliavimas per GitHub Actions
 Kiekvieną kartą įkėlus pakeitimus į `main` arba `master` šaką, GitHub Actions (`.github/workflows/build-apk.yml`) automatiškai:

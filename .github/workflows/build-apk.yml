@@ -137,7 +137,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "TRASA — Naujausia Android APK versija (Build #${{ github.run_number }})"
+          name: "TRASA - Naujausia Android APK versija (Build #${{ github.run_number }})"
           body: |
             Automatiškai sukompiliuota **TRASA** Android programėlės versija iš commit `${{ github.sha }}`.
 
