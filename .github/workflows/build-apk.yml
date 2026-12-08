@@ -29,18 +29,17 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Paruošti Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Patvirtinti Android SDK licencijas
+        run: |
+          SDK_MGR="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MGR" ]; then
+            yes | "$SDK_MGR" --licenses > /dev/null 2>&1 || true
+          fi
 
-      - name: Gradle talpykla (Cache)
-        uses: actions/cache@v4
+      - name: Paruošti Gradle (Setup Gradle)
+        uses: gradle/actions/setup-gradle@v4
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-
+          gradle-version: wrapper
 
       - name: Atstatyti debug.keystore (kad veiktų Google Sign-In ir Firebase)
         run: |
@@ -64,8 +63,12 @@ jobs:
 
       - name: Sukompiliuoti TRASA APK (assembleDebug)
         run: |
-          chmod +x ./gradlew
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          if [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          else
+            gradle :app:assembleDebug --no-daemon --stacktrace
+          fi
           cp app/build/outputs/apk/debug/app-debug.apk TRASA-latest.apk
           cp app/build/outputs/apk/debug/app-debug.apk "TRASA-v1.0-build-${GITHUB_RUN_NUMBER}.apk"
 
