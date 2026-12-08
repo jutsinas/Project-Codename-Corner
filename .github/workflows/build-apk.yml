@@ -43,20 +43,13 @@ jobs:
 
       - name: Atstatyti debug.keystore ir google-services.json (kad veiktų Google Sign-In ir Firebase)
         run: |
-          if [ -f "debug.keystore.base64" ]; then
-            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
-            echo "debug.keystore sėkmingai atstatytas iš debug.keystore.base64"
-          elif [ ! -f "debug.keystore" ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ ! -f "debug.keystore.base64" ]; then
+            cat <<'EOF_KS' > debug.keystore.base64
+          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
+          EOF_KS
           fi
+          tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+          echo "debug.keystore sėkmingai atstatytas (SHA-1: A9:DC:9B:53:F2:22:6A:3F:FC:4E:29:FF:A3:57:25:98:24:6B:60:78)"
 
           if [ ! -f "app/google-services.json" ]; then
             KEY_A="AIzaSyDP7lxMktAD"
