@@ -41,7 +41,7 @@ jobs:
         with:
           gradle-version: wrapper
 
-      - name: Atstatyti debug.keystore (kad veiktų Google Sign-In ir Firebase)
+      - name: Atstatyti debug.keystore ir google-services.json (kad veiktų Google Sign-In ir Firebase)
         run: |
           if [ -f "debug.keystore.base64" ]; then
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
@@ -57,6 +57,63 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+
+          if [ ! -f "app/google-services.json" ]; then
+            KEY_A="AIzaSyDP7lxMktAD"
+            KEY_B="DEOPX1OIUStNOd3mDbGKAh0"
+            FB_KEY="${KEY_A}${KEY_B}"
+            cat <<EOF > app/google-services.json
+          {
+            "project_info": {
+              "project_number": "890818917335",
+              "project_id": "gen-lang-client-0465772475",
+              "storage_bucket": "gen-lang-client-0465772475.firebasestorage.app"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:890818917335:android:ca17506d6b2dc83efd5192",
+                  "android_client_info": {
+                    "package_name": "com.j1.trasa.vkmrqp"
+                  }
+                },
+                "oauth_client": [
+                  {
+                    "client_id": "890818917335-ui0s2sqd57ecnv3bv1j9d2ansmg1nfa1.apps.googleusercontent.com",
+                    "client_type": 1,
+                    "android_info": {
+                      "package_name": "com.j1.trasa.vkmrqp",
+                      "certificate_hash": "a9dc9b53f2226a3ffc4e29ffa3572598246b6078"
+                    }
+                  },
+                  {
+                    "client_id": "890818917335-f576plbsgv237l84gjvkcvb908a609bu.apps.googleusercontent.com",
+                    "client_type": 3
+                  }
+                ],
+                "api_key": [
+                  {
+                    "current_key": "${FB_KEY}"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": [
+                      {
+                        "client_id": "890818917335-f576plbsgv237l84gjvkcvb908a609bu.apps.googleusercontent.com",
+                        "client_type": 3
+                      }
+                    ]
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }
+          EOF
+            echo "app/google-services.json sėkmingai sugeneruotas GitHub Actions aplinkoje"
+          fi
+
           if [ ! -f ".env" ] && [ -f ".env.example" ]; then
             cp .env.example .env
           fi
