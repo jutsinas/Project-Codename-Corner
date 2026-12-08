@@ -124,9 +124,9 @@ class TrasaCarDashboardScreen(carContext: CarContext) : Screen(carContext), Defa
         val repo = repository
         if (currentUser == null || repo == null) {
             return MessageTemplate.Builder(
-                "Prisijunkite prie „Trasa“ telefone su Google paskyra, kad matytumėte draugus ir radarus automobilio ekrane."
+                "Prisijunkite prie „TRASA“ telefone su Google paskyra, kad matytumėte draugus ir radarus automobilio ekrane."
             )
-                .setTitle("Trasa — Android Auto")
+                .setTitle("TRASA — Android Auto")
                 .setHeaderAction(Action.APP_ICON)
                 .build()
         }
@@ -154,7 +154,7 @@ class TrasaCarDashboardScreen(carContext: CarContext) : Screen(carContext), Defa
             .build()
 
         val builder = ListTemplate.Builder()
-            .setTitle("Trasa • Radarai ir Draugai")
+            .setTitle("TRASA • Radarai ir Draugai")
             .setHeaderAction(Action.APP_ICON)
             .setActionStrip(actionStrip)
 

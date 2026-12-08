@@ -3,8 +3,28 @@ package com.example.data
 import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
+
+enum class SectorDirection(val labelLt: String, val badgeLt: String) {
+    FORWARD("Didėjančio km kryptimi", "→ Viena kryptis"),
+    REVERSE("Mažėjančio km kryptimi", "← Mažėjančio km"),
+    BIDIRECTIONAL("Abiem kryptimis", "⇄ Abiem kryptimis")
+}
+
+enum class AutomotivePoiType(val labelLt: String, val shortLabelLt: String) {
+    CAR_WASH_SELF("Savitarnos plovykla", "Savitarnos"),
+    CAR_WASH_AUTO("Automatinė plovykla", "Automatinė"),
+    FUEL("Degalinė", "Degalinė"),
+    PARKING_REST("Aikštelė / poilsis", "Aikštelė")
+}
+
+enum class DriveMode {
+    IDLE,
+    FREE_DRIVE,
+    ROUTE_NAVIGATION
+}
 
 enum class AlertType(val labelLt: String, val shortLabelLt: String) {
     SPEED_CAMERA("Fotoaparatas", "Radaras"),
@@ -187,7 +207,11 @@ data class SpeedSector(
     val speedLimitKmh: Int = 90,
     val active: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val direction: SectorDirection = SectorDirection.FORWARD,
+    @get:Exclude val directionNote: String = "",
+    @get:Exclude val originalKtvisLimitKmh: Int = speedLimitKmh,
+    @get:Exclude val isOverriddenByAdmin: Boolean = false
 ) {
     val isOfficialKtvis: Boolean get() = creatorUid == KtvisRadarClient.KTVIS_OFFICIAL_UID || id.startsWith("ktvis_")
 
@@ -307,6 +331,86 @@ data class CompletedSectorResult(
     val elapsedSeconds: Long,
     val alertLevel: SectorAlertLevel,
     val simulationMode: Boolean = false
+)
+
+data class AutomotivePoi(
+    val id: String,
+    val name: String,
+    val type: AutomotivePoiType,
+    val latitude: Double,
+    val longitude: Double,
+    val brand: String = "",
+    val openingHours: String = "",
+    val details: String = ""
+)
+
+data class RoadSpeedInfo(
+    val limitKmh: Int,
+    val roadName: String = "",
+    val isEstimated: Boolean = false
+)
+
+data class RouteStep(
+    val instructionLt: String,
+    val roadName: String,
+    val distanceMeters: Double,
+    val maneuverType: String,
+    val modifier: String,
+    val locationLat: Double,
+    val locationLng: Double
+)
+
+data class NavigationRoute(
+    val destinationLabel: String,
+    val destinationLat: Double,
+    val destinationLng: Double,
+    val points: List<Pair<Double, Double>>,
+    val totalDistanceMeters: Double,
+    val totalDurationSeconds: Double,
+    val steps: List<RouteStep>
+)
+
+data class DestinationPin(
+    val lat: Double,
+    val lng: Double,
+    val label: String,
+    val isLoadingLabel: Boolean = false
+)
+
+data class AddressSearchResult(
+    val displayName: String,
+    val shortTitle: String,
+    val subtitle: String,
+    val lat: Double,
+    val lng: Double
+)
+
+data class UpcomingRoadAlert(
+    val alert: RoadAlert,
+    val distanceMeters: Double,
+    val progressFraction: Float,
+    val passedAtMs: Long = 0L
+)
+
+@Keep
+@IgnoreExtraProperties
+data class KtvisSpeedOverride(
+    @DocumentId val id: String = "",
+    val sectorId: String = "",
+    val sectorName: String = "",
+    val speedLimitKmh: Int = 90,
+    val updatedByUid: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AdminPinConfig(
+    @DocumentId val id: String = "",
+    val pinSalt: String = "",
+    val pinHash: String = "",
+    val updatedByUid: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 sealed interface UiState<out T> {

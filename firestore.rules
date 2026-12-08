@@ -11,6 +11,14 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAdmin() {
+      return isSignedIn() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             request.auth.token.email == 'justinas2003@gmail.com';
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -208,6 +216,21 @@ service cloud.firestore {
              isValidTimestamp(data.createdAt);
     }
 
+    function isValidKtvisOverride(data) {
+      return data.sectorId is string && isValidId(data.sectorId) &&
+             data.sectorName is string && data.sectorName.size() >= 1 && data.sectorName.size() <= 100 &&
+             data.speedLimitKmh is int && data.speedLimitKmh >= 20 && data.speedLimitKmh <= 150 &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAdminSettings(data) {
+      return data.pinSalt is string && data.pinSalt.size() >= 16 && data.pinSalt.size() <= 128 &&
+             data.pinHash is string && data.pinHash.size() == 64 && data.pinHash.matches('^[a-fA-F0-9]{64}$') &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     // --- Collection 1: Driver Public Profiles (No PII) ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) &&
@@ -318,12 +341,12 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().memberUids;
     }
 
-    // --- Collection 5: Community Road Alerts (Visible to all drivers) ---
+    // --- Collection 5: Community Road Alerts (Visible to all drivers, admin-moderated) ---
     match /roadAlerts/{alertId} {
       allow get: if isSignedIn() && isValidId(alertId) &&
-                    (existing().active == true || existing().reporterUid == request.auth.uid);
+                    (existing().active == true || existing().reporterUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() &&
-                     (existing().active == true || existing().reporterUid == request.auth.uid);
+                     (existing().active == true || existing().reporterUid == request.auth.uid || isAdmin());
 
       allow create: if isSignedIn() &&
                        isValidId(alertId) &&
@@ -339,28 +362,31 @@ service cloud.firestore {
                        isValidId(alertId) &&
                        isValidRoadAlert(incoming()) &&
                        incoming().reporterUid == existing().reporterUid &&
-                       incoming().type == existing().type &&
                        incoming().latitude == existing().latitude &&
                        incoming().longitude == existing().longitude &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         (existing().reporterUid == request.auth.uid &&
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['type', 'note', 'active', 'updatedAt'])) ||
+                         (incoming().type == existing().type &&
+                          existing().reporterUid == request.auth.uid &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['note', 'active', 'updatedAt'])) ||
-                         (existing().active == true &&
+                         (incoming().type == existing().type &&
+                          existing().active == true &&
                           !(request.auth.uid in existing().votedUids) &&
                           request.auth.uid in incoming().votedUids &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['confirmCount', 'dismissCount', 'votedUids', 'active', 'updatedAt']))
                        );
 
-      allow delete: if isSignedIn() && isValidId(alertId) && existing().reporterUid == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(alertId) && (existing().reporterUid == request.auth.uid || isAdmin());
     }
 
     // --- Collection 6: Average / Section Speed Camera Zones ---
     match /speedSectors/{sectorId} {
       allow get: if isSignedIn() && isValidId(sectorId) &&
-                    (existing().active == true || existing().creatorUid == request.auth.uid);
+                    (existing().active == true || existing().creatorUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() &&
-                     (existing().active == true || existing().creatorUid == request.auth.uid);
+                     (existing().active == true || existing().creatorUid == request.auth.uid || isAdmin());
 
       allow create: if isSignedIn() &&
                        isValidId(sectorId) &&
@@ -373,12 +399,12 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
                        isValidId(sectorId) &&
                        isValidSpeedSector(incoming()) &&
-                       existing().creatorUid == request.auth.uid &&
+                       (existing().creatorUid == request.auth.uid || isAdmin()) &&
                        incoming().creatorUid == existing().creatorUid &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'speedLimitKmh', 'active', 'updatedAt']);
 
-      allow delete: if isSignedIn() && isValidId(sectorId) && existing().creatorUid == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(sectorId) && (existing().creatorUid == request.auth.uid || isAdmin());
     }
 
     // --- Collection 7: Car Meets & Spots ---
@@ -513,6 +539,32 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(postId) && isValidId(commentId) &&
                          existing().authorUid == request.auth.uid;
       }
+    }
+
+    // --- Collection 10: Admin KTVIS Speed Sector Limit Overrides ---
+    match /ktvisOverrides/{sectorId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isAdmin() &&
+                               isValidId(sectorId) &&
+                               incoming().sectorId == sectorId &&
+                               incoming().updatedByUid == request.auth.uid &&
+                               incoming().keys().hasAll(['sectorId', 'sectorName', 'speedLimitKmh', 'updatedByUid', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['sectorId', 'sectorName', 'speedLimitKmh', 'updatedByUid', 'updatedAt']) &&
+                               isValidKtvisOverride(incoming());
+      allow delete: if isAdmin() && isValidId(sectorId);
+    }
+
+    // --- Collection 11: Admin Panel Salted PIN Configuration (Admin-only) ---
+    match /adminSettings/{docId} {
+      allow get: if isAdmin() && isValidId(docId);
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+                               docId == 'config' &&
+                               incoming().updatedByUid == request.auth.uid &&
+                               incoming().keys().hasAll(['pinSalt', 'pinHash', 'updatedByUid', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['pinSalt', 'pinHash', 'updatedByUid', 'updatedAt']) &&
+                               isValidAdminSettings(incoming());
+      allow delete: if false;
     }
   }
 }

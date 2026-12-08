@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
@@ -129,6 +130,7 @@ fun GarageScreen(
     onOpenCarDetail: (GarageCar, String) -> Unit,
     onOpenProfileEditor: () -> Unit,
     onOpenMyProfile: () -> Unit,
+    onOpenAdminPanel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val profile by viewModel.myProfile.collectAsStateWithLifecycle()
@@ -227,6 +229,54 @@ fun GarageScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = SectorSafeGreen
                                 )
+                            }
+                        }
+
+                        if (viewModel.isCurrentUserAdmin) {
+                            Spacer(Modifier.height(10.dp))
+                            Surface(
+                                color = AcidLime.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.2.dp, AcidLime, RoundedCornerShape(14.dp))
+                                    .clickable(onClick = onOpenAdminPanel)
+                                    .testTag("open_admin_panel_button")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AdminPanelSettings,
+                                            contentDescription = "Admin valdymas",
+                                            tint = AcidLime,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column {
+                                            Text(
+                                                text = "Admin valdymas",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = AcidLime,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                            Text(
+                                                text = "KTVIS greičių keitimas ir pranešimų moderavimas",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondary
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "PIN →",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AcidLime
+                                    )
+                                }
                             }
                         }
                     }

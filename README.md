@@ -23,9 +23,9 @@
 
 ---
 
-## Apie „Trasa“
+## Apie „TRASA“
 
-**Trasa** sujungia realaus laiko kelio įspėjimus, tikslų vidutinio (sektorinio) greičio matavimą ir lietuvišką automobilių entuziastų bendruomenę vienoje tamsaus naktinio autosporto sąsajoje.
+**TRASA** sujungia realaus laiko kelio įspėjimus, Waze tipo važiavimo režimą, tikslų vidutinio (sektorinio) greičio matavimą su kryptimis, automatines kelio greičio ribas, automobilių paslaugas (plovyklas, degalines, aikšteles) ir lietuvišką automobilių entuziastų bendruomenę vienoje tamsaus naktinio autosporto sąsajoje.
 
 Stebėk tik patvirtintų draugų lokacijas žemėlapyje, vienu paspaudimu pranešk apie kelyje esančius objektus visiems vairuotojams, dalinkis automobilių akimirkomis su integruota kamera, organizuok susitikimus (*Meets*) ir naudokis svarbiausia informacija tiesiogiai **Android Auto** automobilio ekrane.
 

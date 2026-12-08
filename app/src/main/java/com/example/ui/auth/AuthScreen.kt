@@ -152,7 +152,7 @@ fun AuthScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Draugų automobiliai žemėlapyje, kelio ir sektorinio greičio radarai, spotai ir foto streak'ai vienoje vietoje.",
+                    text = "Draugų automobiliai žemėlapyje, Waze važiavimo režimas, KTVIS radarai, automatiniai greičiai, postai ir susitikimai.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextSecondary
                 )
@@ -162,22 +162,22 @@ fun AuthScreen(
                 FeatureHighlightRow(
                     icon = Icons.Filled.Speed,
                     accent = AmberFlash,
-                    title = "Atstuminis (sektorinis) greitis",
-                    subtitle = "Gyvas ir vidutinis greitis sektoriuje su spalviniu ir blyksinčiu įspėjimu"
+                    title = "Atstuminis (sektorinis) greitis ir KTVIS",
+                    subtitle = "Automatinės kelio greičio ribos, kryptingi sektoriai ir gyvas vidurkio įspėjimas"
                 )
                 Spacer(Modifier.height(10.dp))
                 FeatureHighlightRow(
                     icon = Icons.Filled.DirectionsCar,
                     accent = NitroCyan,
                     title = "Draugai kelyje, Spote ir Garažas (kW)",
-                    subtitle = "Lokacija tik patvirtintiems draugams, o kelio radarai visiems"
+                    subtitle = "Lokacija tik patvirtintiems draugams, o kelio pranešimai visiems"
                 )
                 Spacer(Modifier.height(10.dp))
                 FeatureHighlightRow(
                     icon = Icons.Filled.LocalFireDepartment,
                     accent = StreakFlame,
-                    title = "Susitikimai ir pokalbių Streak'ai",
-                    subtitle = "Siųskite automobilių foto draugams ir rinkite kasdienius streak'us"
+                    title = "Postai, Meets ir automobilių paslaugos",
+                    subtitle = "Dalinkis nuotraukomis su komentarais ir rask plovyklas bei degalines kelyje"
                 )
             }
 

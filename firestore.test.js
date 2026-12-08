@@ -289,3 +289,144 @@ test("DriverLocation, RoadAlerts, Curved SpeedSectors & Meets enforce privacy & 
   );
   await assertSucceeds(bobDb.collection("speedSectors").where("active", "==", true).get());
 });
+
+test("Admin security rules: ktvisOverrides, adminSettings, and cross-user roadAlerts moderation", async () => {
+  const adminDb = testEnv.authenticatedContext("admin_uid_1", {
+    email: "justinas2003@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const unverifiedAdminDb = testEnv.authenticatedContext("admin_uid_2", {
+    email: "justinas2003@gmail.com",
+    email_verified: false,
+  }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "bob@example.com",
+    email_verified: true,
+  }).firestore();
+  const ts = pastDate(3000);
+
+  // Non-admin and unverified admin cannot access or write adminSettings
+  await assertFails(bobDb.collection("adminSettings").doc("config").get());
+  await assertFails(unverifiedAdminDb.collection("adminSettings").doc("config").get());
+  await assertFails(
+    bobDb.collection("adminSettings").doc("config").set({
+      pinSalt: "0123456789abcdef0123456789abcdef",
+      pinHash: "a".repeat(64),
+      updatedByUid: BOB_UID,
+      updatedAt: ts,
+    })
+  );
+
+  // Verified admin can read (even before creation) and configure salted PIN hash
+  await assertSucceeds(adminDb.collection("adminSettings").doc("config").get());
+  await assertSucceeds(
+    adminDb.collection("adminSettings").doc("config").set({
+      pinSalt: "0123456789abcdef0123456789abcdef",
+      pinHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      updatedByUid: "admin_uid_1",
+      updatedAt: ts,
+    })
+  );
+
+  // KTVIS overrides: non-admin denied write, admin succeeds, signed-in drivers can read
+  await assertFails(
+    bobDb.collection("ktvisOverrides").doc("ktvis_sec_1").set({
+      sectorId: "ktvis_sec_1",
+      sectorName: "A1 Vilnius-Kaunas",
+      speedLimitKmh: 110,
+      updatedByUid: BOB_UID,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("ktvisOverrides").doc("ktvis_sec_1").set({
+      sectorId: "ktvis_sec_1",
+      sectorName: "A1 Vilnius-Kaunas",
+      speedLimitKmh: 110,
+      updatedByUid: "admin_uid_1",
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(bobDb.collection("ktvisOverrides").get());
+
+  // Road alerts: Bob creates alert, Charlie cannot edit/delete, Admin can edit type/note/active and delete
+  await assertSucceeds(
+    bobDb.collection("roadAlerts").doc("alert_1").set({
+      reporterUid: BOB_UID,
+      reporterName: "Tomas",
+      reporterCar: "Audi S4",
+      type: "POLICE",
+      note: "Prie viaduko",
+      latitude: 54.6872,
+      longitude: 25.2797,
+      confirmCount: 1,
+      dismissCount: 0,
+      votedUids: [BOB_UID],
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    testEnv.authenticatedContext(CHARLIE_UID).firestore().collection("roadAlerts").doc("alert_1").delete()
+  );
+  await assertSucceeds(
+    adminDb.collection("roadAlerts").doc("alert_1").update({
+      type: "SPEED_CAMERA",
+      note: "Atnaujinta admino",
+      active: false,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(adminDb.collection("roadAlerts").get());
+  await assertSucceeds(adminDb.collection("roadAlerts").doc("alert_1").delete());
+  await assertSucceeds(adminDb.collection("ktvisOverrides").doc("ktvis_sec_1").delete());
+
+  // User-created speedSectors: Bob creates sector, Charlie cannot edit/delete, Bob can edit, Admin can edit and delete
+  await assertSucceeds(
+    bobDb.collection("speedSectors").doc("sec_bob_1").set({
+      creatorUid: BOB_UID,
+      creatorName: "Tomas",
+      name: "Sektorius 90 km/h",
+      startLat: 54.687,
+      startLng: 25.25,
+      endLat: 54.71,
+      endLng: 25.18,
+      routePoints: ["54.68700,25.25000", "54.71000,25.18000"],
+      distanceMeters: 3100,
+      speedLimitKmh: 90,
+      active: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    testEnv.authenticatedContext(CHARLIE_UID).firestore().collection("speedSectors").doc("sec_bob_1").update({
+      speedLimitKmh: 70,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    testEnv.authenticatedContext(CHARLIE_UID).firestore().collection("speedSectors").doc("sec_bob_1").delete()
+  );
+  await assertSucceeds(
+    bobDb.collection("speedSectors").doc("sec_bob_1").update({
+      name: "A1 Sektorius 100 km/h",
+      speedLimitKmh: 100,
+      active: true,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("speedSectors").doc("sec_bob_1").update({
+      name: "A1 Sektorius 90 km/h (Admin)",
+      speedLimitKmh: 90,
+      active: false,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(adminDb.collection("speedSectors").get());
+  await assertSucceeds(adminDb.collection("speedSectors").doc("sec_bob_1").delete());
+});
+
+

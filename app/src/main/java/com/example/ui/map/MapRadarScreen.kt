@@ -1,5 +1,8 @@
 package com.example.ui.map
 
+import android.app.Activity
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -18,11 +21,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,15 +39,18 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
@@ -56,15 +66,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,13 +86,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AlertType
+import com.example.data.AutomotivePoi
+import com.example.data.AutomotivePoiType
 import com.example.data.CarMeet
+import com.example.data.DriveMode
 import com.example.data.DriverLocation
 import com.example.data.RoadAlert
 import com.example.data.SectorAlertLevel
@@ -88,7 +108,6 @@ import com.example.telemetry.SectorSpeedEngine
 import com.example.ui.theme.AcidLime
 import com.example.ui.theme.AmberFlash
 import com.example.ui.theme.AsphaltBlack
-import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.ChromeOutline
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -101,7 +120,7 @@ import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.TrasaViewModel
 import kotlin.math.roundToInt
 
-private val DefaultRoadSpeedLimits = listOf(50, 70, 90, 110, 130)
+private val SectorRecordingLimitChoices = listOf(50, 70, 90, 110, 130)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -124,10 +143,65 @@ fun MapRadarScreen(
     val ktvisEnabled by viewModel.ktvisEnabled.collectAsStateWithLifecycle()
     val ktvisLoading by viewModel.ktvisLoading.collectAsStateWithLifecycle()
 
+    val driveMode by viewModel.driveMode.collectAsStateWithLifecycle()
+    val destinationPin by viewModel.destinationPin.collectAsStateWithLifecycle()
+    val activeRoute by viewModel.activeRoute.collectAsStateWithLifecycle()
+    val currentStepIndex by viewModel.currentStepIndex.collectAsStateWithLifecycle()
+    val remainingRouteMeters by viewModel.remainingRouteMeters.collectAsStateWithLifecycle()
+    val remainingRouteSeconds by viewModel.remainingRouteSeconds.collectAsStateWithLifecycle()
+    val distanceToNextStepMeters by viewModel.distanceToNextStepMeters.collectAsStateWithLifecycle()
+    val routeLoading by viewModel.routeLoading.collectAsStateWithLifecycle()
+    val isRerouting by viewModel.isRerouting.collectAsStateWithLifecycle()
+
+    val addressQuery by viewModel.addressQuery.collectAsStateWithLifecycle()
+    val addressSuggestions by viewModel.addressSuggestions.collectAsStateWithLifecycle()
+    val addressSearching by viewModel.addressSearching.collectAsStateWithLifecycle()
+
+    val upcomingRoadAlert by viewModel.upcomingRoadAlert.collectAsStateWithLifecycle()
+
+    val autoRoadSpeed by viewModel.autoRoadSpeed.collectAsStateWithLifecycle()
+    val visiblePois by viewModel.visibleAutomotivePois.collectAsStateWithLifecycle()
+    val enabledPoiTypes by viewModel.enabledPoiTypes.collectAsStateWithLifecycle()
+    val poisLoading by viewModel.poisLoading.collectAsStateWithLifecycle()
+
+    val isDriveMode = driveMode != DriveMode.IDLE
+
+    // Keep screen awake while in Drive Mode ("Važiuoti") and release automatically on exit
+    val context = LocalContext.current
+    DisposableEffect(isDriveMode, context) {
+        val window = (context as? Activity)?.window
+        if (isDriveMode) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    BackHandler(enabled = isDriveMode || destinationPin != null || addressQuery.isNotEmpty()) {
+        when {
+            isDriveMode -> viewModel.exitDriveMode()
+            addressQuery.isNotEmpty() -> viewModel.clearAddressSearch()
+            else -> viewModel.clearDestination()
+        }
+    }
+
     var cameraLat by remember { mutableDoubleStateOf(telemetry.latitude) }
     var cameraLng by remember { mutableDoubleStateOf(telemetry.longitude) }
     var cameraZoom by remember { mutableFloatStateOf(13.8f) }
     var centeredOnInitialFix by remember { mutableStateOf(false) }
+    var followMyLocation by remember { mutableStateOf(false) }
+    var manualZoomOverrideUntilMs by remember { mutableLongStateOf(0L) }
+
+    fun targetZoomForSpeed(speedKmh: Int): Float = when {
+        speedKmh < 12 -> 16.55f
+        speedKmh < 40 -> 16.55f - ((speedKmh - 12) / 28f) * 0.45f
+        speedKmh < 75 -> 16.10f - ((speedKmh - 40) / 35f) * 0.65f
+        speedKmh < 110 -> 15.45f - ((speedKmh - 75) / 35f) * 0.65f
+        else -> (14.80f - ((speedKmh - 110).coerceAtMost(70) / 70f) * 0.60f).coerceAtLeast(14.15f)
+    }
 
     LaunchedEffect(telemetry.hasGpsFix) {
         if (telemetry.hasGpsFix && !centeredOnInitialFix) {
@@ -138,22 +212,44 @@ fun MapRadarScreen(
         }
     }
 
+    LaunchedEffect(driveMode) {
+        if (driveMode != DriveMode.IDLE) {
+            followMyLocation = true
+            manualZoomOverrideUntilMs = 0L
+            cameraLat = telemetry.latitude
+            cameraLng = telemetry.longitude
+            cameraZoom = targetZoomForSpeed(telemetry.speedKmh)
+        } else {
+            followMyLocation = false
+        }
+    }
+
+    // Smooth Waze-style speed-adaptive zoom while driving and following user location
+    LaunchedEffect(isDriveMode, followMyLocation, telemetry.speedKmh) {
+        if (isDriveMode && followMyLocation && System.currentTimeMillis() > manualZoomOverrideUntilMs) {
+            val desiredZoom = targetZoomForSpeed(telemetry.speedKmh)
+            if (kotlin.math.abs(cameraZoom - desiredZoom) >= 0.08f) {
+                cameraZoom = desiredZoom
+            }
+        }
+    }
+
     LaunchedEffect(telemetry.focusNonce) {
         val fLat = telemetry.focusLat
         val fLng = telemetry.focusLng
         if (fLat != null && fLng != null && telemetry.focusNonce > 0L) {
             cameraLat = fLat
             cameraLng = fLng
-            cameraZoom = 15.2f
+            if (driveMode == DriveMode.IDLE) {
+                cameraZoom = 15.2f
+            }
         }
     }
 
     var showMeets by remember { mutableStateOf(true) }
-    var manualRoadLimitIndex by remember { mutableIntStateOf(0) }
-
+    var showFiltersSheet by remember { mutableStateOf(false) }
     var showReportSheet by remember { mutableStateOf(false) }
 
-    // Live GPS Sector Recording: point #1 set at current GPS -> tracks road curves automatically -> Baigti finishes at current GPS!
     var sectorLimitInput by remember { mutableIntStateOf(90) }
     val isRecordingSector = recordingRoutePoints.isNotEmpty()
 
@@ -166,8 +262,11 @@ fun MapRadarScreen(
 
     var selectedAlert by remember { mutableStateOf<RoadAlert?>(null) }
     var selectedSector by remember { mutableStateOf<SpeedSector?>(null) }
+    var editingCustomSector by remember { mutableStateOf<SpeedSector?>(null) }
+    var deletingCustomSector by remember { mutableStateOf<SpeedSector?>(null) }
     var selectedDriver by remember { mutableStateOf<DriverLocation?>(null) }
     var selectedMeet by remember { mutableStateOf<CarMeet?>(null) }
+    var selectedPoi by remember { mutableStateOf<AutomotivePoi?>(null) }
     var meetPendingDelete by remember { mutableStateOf<CarMeet?>(null) }
 
     val nearbySectorLimit = remember(telemetry.latitude, telemetry.longitude, sectors) {
@@ -179,9 +278,14 @@ fun MapRadarScreen(
         }?.speedLimitKmh
     }
 
+    // Automatic speed limit: Active Sector -> openmap.lt/OSM road maxspeed -> Nearby Sector -> 50 km/h default
     val currentSpeedLimitKmh = activeSector?.sector?.speedLimitKmh
+        ?: autoRoadSpeed?.limitKmh
         ?: nearbySectorLimit
-        ?: DefaultRoadSpeedLimits[manualRoadLimitIndex]
+        ?: 50
+
+    val roadNameLabel = activeSector?.sector?.name
+        ?: autoRoadSpeed?.roadName?.takeIf { it.isNotBlank() }
 
     val isInSpot = telemetry.manualSpotName.isNotBlank()
 
@@ -194,35 +298,53 @@ fun MapRadarScreen(
             .fillMaxSize()
             .clipToBounds()
     ) {
-        // 1. Keyless Dark-Styled OpenStreetMap
+        // 1. 60 FPS Single-Canvas Dark-Styled OpenStreetMap with 3D Tilted Waze Drive Mode
         OpenStreetMapView(
             centerLat = cameraLat,
             centerLng = cameraLng,
             zoom = cameraZoom,
             myLat = telemetry.latitude,
             myLng = telemetry.longitude,
+            myHeadingDeg = telemetry.heading,
+            mySpeedMps = telemetry.speedMps,
+            myFixTimestampMs = telemetry.lastFixTimestampMs,
+            driveMode = driveMode,
+            followMyLocation = followMyLocation,
             currentUserId = viewModel.currentUserId,
             locations = locations,
             alerts = alerts,
             sectors = sectors,
             meets = meets,
+            automotivePois = visiblePois,
             showMeets = showMeets,
             recordingRoutePoints = recordingRoutePoints,
+            activeRoute = activeRoute,
+            destinationPin = destinationPin,
             onCameraChange = { lat, lng, zoom ->
+                if (followMyLocation) followMyLocation = false
                 cameraLat = lat
                 cameraLng = lng
                 cameraZoom = zoom
             },
+            onViewportBoundsChange = { s, w, n, e, z ->
+                viewModel.loadPoisForViewport(s, w, n, e, z)
+            },
+            onMapLongPress = { lat, lng ->
+                if (!isRecordingSector) {
+                    viewModel.selectMapDestination(lat, lng)
+                }
+            },
             onAlertClick = { selectedAlert = it },
             onSectorClick = { selectedSector = it },
             onDriverClick = { selectedDriver = it },
-            onMeetClick = { selectedMeet = it }
+            onMeetClick = { selectedMeet = it },
+            onPoiClick = { selectedPoi = it }
         )
 
         // 2. Red / Blue Police Flash Overlay when exceeding sector average > +10 km/h
         RedBlueEmergencyFlashOverlay(active = shouldFlashRedBlue)
 
-        // 3. Top Floating Motorsport HUD (Meets toggle next to Gyvai, hidden when checked into a Meet/Spot)
+        // 3. Top Floating HUD: Waze Turn-by-Turn Navigation Banner OR Browse Mode Filter Controls
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -230,164 +352,161 @@ fun MapRadarScreen(
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (!hasLocationPermission) {
-                        FilterChip(
-                            selected = true,
-                            onClick = onRequestLocationPermission,
-                            label = { Text("Įjungti GPS") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Filled.GpsFixed,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = AcidLime,
-                                selectedLabelColor = OnAcidLime,
-                                selectedLeadingIconColor = OnAcidLime
-                            ),
-                            modifier = Modifier.testTag("enable_gps_chip")
-                        )
-                    } else {
-                        Surface(
-                            color = if (ktvisEnabled) AmberFlash.copy(alpha = 0.18f) else CarbonSurface.copy(alpha = 0.90f),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .border(
-                                    1.dp,
-                                    if (ktvisEnabled) AmberFlash else ChromeOutline,
-                                    RoundedCornerShape(16.dp)
-                                )
-                                .clickable { viewModel.toggleKtvisLayer() }
-                                .testTag("toggle_ktvis_layer_button")
+            if (isDriveMode) {
+                val route = activeRoute
+                if (route != null) {
+                    TurnByTurnNavigationBanner(
+                        route = route,
+                        currentStep = route.steps.getOrNull(currentStepIndex),
+                        distanceToNextStepMeters = distanceToNextStepMeters,
+                        remainingMeters = remainingRouteMeters,
+                        remainingSeconds = remainingRouteSeconds,
+                        isRerouting = isRerouting
+                    )
+                } else {
+                    // Compact Free-Drive Mode Top Bar
+                    Surface(
+                        color = CarbonSurface.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.5.dp, AcidLime.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                            .testTag("free_drive_header_bar")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    Icons.Filled.Speed,
-                                    contentDescription = "KTVIS oficialūs matuokliai",
-                                    tint = if (ktvisEnabled) AmberFlash else TextSecondary,
-                                    modifier = Modifier.size(15.dp)
+                                    Icons.Filled.Navigation,
+                                    contentDescription = null,
+                                    tint = AcidLime,
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = if (ktvisLoading) "KTVIS..." else "KTVIS",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (ktvisEnabled) AmberFlash else TextSecondary,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "VAŽIAVIMO REŽIMAS",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AcidLime,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Text(
+                                        text = roadNameLabel ?: "Ilgiau palaikyk žemėlapį maršrutui",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (!followMyLocation) {
+                                TextButton(
+                                    onClick = {
+                                        followMyLocation = true
+                                        cameraLat = telemetry.latitude
+                                        cameraLng = telemetry.longitude
+                                        cameraZoom = 16.3f
+                                    },
+                                    modifier = Modifier.testTag("recenter_drive_button")
+                                ) {
+                                    Text("Centruoti", color = NitroCyan, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
                 }
+            } else {
+                // Idle / Browse Mode: Top Navigation Address Search Bar
+                TopAddressSearchBar(
+                    query = addressQuery,
+                    suggestions = addressSuggestions,
+                    isSearching = addressSearching,
+                    myLat = telemetry.latitude,
+                    myLng = telemetry.longitude,
+                    onQueryChange = { viewModel.onAddressQueryChange(it) },
+                    onClear = { viewModel.clearAddressSearch() },
+                    onSelectSuggestion = { result ->
+                        viewModel.selectAddressSuggestion(result)
+                    }
+                )
+
+                Spacer(Modifier.height(8.dp))
+
+                // Compact Single-Button "Filtrai" + GPS / Spot + Gyvai Row
+                val activeFiltersCount = (if (ktvisEnabled) 1 else 0) +
+                    enabledPoiTypes.size +
+                    (if (showMeets) 1 else 0)
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (isInSpot) {
-                        Surface(
-                            color = NitroCyan.copy(alpha = 0.2f),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .border(1.dp, NitroCyan, RoundedCornerShape(16.dp))
-                                .clickable { viewModel.setManualSpotStatus("") }
-                                .testTag("active_spot_status_pill")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.Flag,
-                                    contentDescription = null,
-                                    tint = NitroCyan,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = "Spote • ${telemetry.manualSpotName.take(12)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = NitroCyan,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    } else {
-                        Surface(
-                            color = if (showMeets) NitroCyan.copy(alpha = 0.2f) else CarbonSurface.copy(alpha = 0.92f),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .border(
-                                    1.dp,
-                                    if (showMeets) NitroCyan else ChromeOutline,
-                                    RoundedCornerShape(16.dp)
-                                )
-                                .clickable { showMeets = !showMeets }
-                                .testTag("toggle_meets_map_button")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Flag,
-                                    contentDescription = "Rodyti arba slėpti Meets žemėlapyje",
-                                    tint = if (showMeets) NitroCyan else TextSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = "Meets (${meets.size})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (showMeets) NitroCyan else TextSecondary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TopTogglePill(
+                            label = if (poisLoading || ktvisLoading) "Filtrai..." else "Filtrai ($activeFiltersCount)",
+                            icon = Icons.Filled.Tune,
+                            active = activeFiltersCount > 0,
+                            activeColor = AcidLime,
+                            onClick = { showFiltersSheet = true },
+                            testTag = "open_map_filters_button"
+                        )
+
+                        if (!hasLocationPermission) {
+                            FilterChip(
+                                selected = true,
+                                onClick = onRequestLocationPermission,
+                                label = { Text("GPS") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.GpsFixed,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AcidLime,
+                                    selectedLabelColor = OnAcidLime,
+                                    selectedLeadingIconColor = OnAcidLime
+                                ),
+                                modifier = Modifier.testTag("enable_gps_chip")
+                            )
                         }
                     }
 
-                    Surface(
-                        color = if (telemetry.sharingActive) CarbonSurface.copy(alpha = 0.92f) else RadarCrimson.copy(alpha = 0.22f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .border(
-                                1.dp,
-                                if (telemetry.sharingActive) SectorSafeGreen else RadarCrimson,
-                                RoundedCornerShape(16.dp)
-                            )
-                            .clickable { viewModel.toggleLocationSharing() }
-                            .testTag("toggle_ghost_mode_button")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (telemetry.sharingActive) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-                                contentDescription = "Privatumo režimas",
-                                tint = if (telemetry.sharingActive) SectorSafeGreen else RadarCrimson,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (telemetry.sharingActive) "Gyvai" else "Nematomas",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (telemetry.sharingActive) SectorSafeGreen else RadarCrimson
+                        if (isInSpot) {
+                            TopTogglePill(
+                                label = "Spote • ${telemetry.manualSpotName.take(9)}",
+                                icon = Icons.Filled.Flag,
+                                active = true,
+                                activeColor = NitroCyan,
+                                onClick = { viewModel.setManualSpotStatus("") },
+                                testTag = "active_spot_status_pill"
                             )
                         }
+
+                        TopTogglePill(
+                            label = if (telemetry.sharingActive) "Gyvai" else "Nematomas",
+                            icon = if (telemetry.sharingActive) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                            active = telemetry.sharingActive,
+                            activeColor = if (telemetry.sharingActive) SectorSafeGreen else RadarCrimson,
+                            inactiveColor = RadarCrimson,
+                            onClick = { viewModel.toggleLocationSharing() },
+                            testTag = "toggle_ghost_mode_button"
+                        )
                     }
                 }
             }
@@ -400,6 +519,23 @@ fun MapRadarScreen(
                     simTargetSpeedKmh = telemetry.simTargetSpeedKmh,
                     onSimSpeedChange = { viewModel.updateSimulationSpeed(it) },
                     onCancel = { viewModel.stopActiveSector() }
+                )
+            }
+
+            // Waze-Style Upcoming Road Alert HUD (auto-shows ahead, auto-dismisses after passing!)
+            upcomingRoadAlert?.let { upcoming ->
+                Spacer(Modifier.height(8.dp))
+                UpcomingRoadAlertHudCard(
+                    upcoming = upcoming,
+                    onConfirm = { alert ->
+                        viewModel.voteOnAlert(alert, confirm = true)
+                        viewModel.dismissUpcomingRoadAlert()
+                    },
+                    onDismissVote = { alert ->
+                        viewModel.voteOnAlert(alert, confirm = false)
+                        viewModel.dismissUpcomingRoadAlert()
+                    },
+                    onClose = { viewModel.dismissUpcomingRoadAlert() }
                 )
             }
 
@@ -423,48 +559,47 @@ fun MapRadarScreen(
             MapIconControl(
                 icon = Icons.Filled.Add,
                 contentDescription = "Priartinti žemėlapį",
-                onClick = { cameraZoom = (cameraZoom + 1f).coerceAtMost(18.5f) },
+                onClick = {
+                    manualZoomOverrideUntilMs = System.currentTimeMillis() + 8000L
+                    cameraZoom = (cameraZoom + 1f).coerceAtMost(18.5f)
+                },
                 testTag = "map_zoom_in"
             )
             MapIconControl(
                 icon = Icons.Filled.Remove,
                 contentDescription = "Atitolinti žemėlapį",
-                onClick = { cameraZoom = (cameraZoom - 1f).coerceAtLeast(5f) },
+                onClick = {
+                    manualZoomOverrideUntilMs = System.currentTimeMillis() + 8000L
+                    cameraZoom = (cameraZoom - 1f).coerceAtLeast(5f)
+                },
                 testTag = "map_zoom_out"
             )
             MapIconControl(
                 icon = Icons.Filled.MyLocation,
                 contentDescription = "Centruoti į mano vietą",
-                tint = AcidLime,
+                tint = if (followMyLocation) NitroCyan else AcidLime,
                 onClick = {
                     if (!hasLocationPermission) {
                         onRequestLocationPermission()
                     } else {
+                        manualZoomOverrideUntilMs = 0L
                         cameraLat = telemetry.latitude
                         cameraLng = telemetry.longitude
-                        cameraZoom = 15.2f
+                        cameraZoom = if (isDriveMode) targetZoomForSpeed(telemetry.speedKmh) else 15.4f
+                        if (isDriveMode) followMyLocation = true
                     }
                 },
                 testTag = "map_recenter"
             )
         }
 
-        // 5. Bottom-Left Speedometer with Max Allowed Speed Limit + Top-Right Speeding Pop-Out Badge
-        if (!isRecordingSector) {
-            SpeedometerWithLimitBadge(
-                currentSpeedKmh = telemetry.speedKmh,
-                speedLimitKmh = currentSpeedLimitKmh,
-                canCycleLimit = activeSector == null && nearbySectorLimit == null,
-                onCycleLimit = {
-                    manualRoadLimitIndex = (manualRoadLimitIndex + 1) % DefaultRoadSpeedLimits.size
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 14.dp, bottom = 18.dp)
-            )
+        val bottomPaddingMod = if (isDriveMode) {
+            Modifier.navigationBarsPadding()
+        } else {
+            Modifier
         }
 
-        // 6. On-Map GPS Curved Sector Finish / Cancel Controls OR Quick Report FAB
+        // 5. Bottom Area: Recording Panel OR Long-Press Destination Card OR Speedometer + Važiuoti/Pranešti
         if (isRecordingSector) {
             val livePath = remember(recordingRoutePoints, telemetry.latitude, telemetry.longitude) {
                 recordingRoutePoints + (telemetry.latitude to telemetry.longitude)
@@ -477,6 +612,7 @@ fun MapRadarScreen(
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .then(bottomPaddingMod)
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 16.dp)
                     .border(1.5.dp, AcidLime, RoundedCornerShape(22.dp))
@@ -516,7 +652,7 @@ fun MapRadarScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        DefaultRoadSpeedLimits.forEach { limit ->
+                        SectorRecordingLimitChoices.forEach { limit ->
                             FilterChip(
                                 selected = sectorLimitInput == limit,
                                 onClick = { sectorLimitInput = limit },
@@ -560,22 +696,128 @@ fun MapRadarScreen(
                     }
                 }
             }
-        } else {
-            ExtendedFloatingActionButton(
-                onClick = { showReportSheet = true },
-                containerColor = AcidLime,
-                contentColor = OnAcidLime,
-                icon = { Icon(Icons.Filled.Warning, contentDescription = null) },
-                text = { Text("Pranešti", fontWeight = FontWeight.Bold) },
+        } else if (destinationPin != null) {
+            val pin = destinationPin!!
+            val straightDist = SectorSpeedEngine.haversineMeters(
+                telemetry.latitude,
+                telemetry.longitude,
+                pin.lat,
+                pin.lng
+            )
+            LongPressDestinationCard(
+                pin = pin,
+                distanceMeters = straightDist,
+                routeLoading = routeLoading,
+                onNavigateClick = { viewModel.startRouteToDestination() },
+                onDismiss = { viewModel.clearDestination() },
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 18.dp)
-                    .testTag("open_report_sheet_fab")
+                    .align(Alignment.BottomCenter)
+                    .then(bottomPaddingMod)
+                    .padding(horizontal = 14.dp, vertical = 18.dp)
+            )
+        } else {
+            // Bottom-Left Automatic Speedometer (openmap.lt / OSM maxspeed)
+            SpeedometerWithLimitBadge(
+                currentSpeedKmh = telemetry.speedKmh,
+                speedLimitKmh = currentSpeedLimitKmh,
+                roadName = roadNameLabel,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .then(bottomPaddingMod)
+                    .padding(start = 14.dp, bottom = 18.dp)
+            )
+
+            if (isDriveMode) {
+                // Bottom-Center Exit Drive Mode button
+                Surface(
+                    color = CarbonSurface.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .then(bottomPaddingMod)
+                        .padding(bottom = 22.dp)
+                        .border(1.5.dp, RadarCrimson.copy(alpha = 0.8f), RoundedCornerShape(24.dp))
+                        .clickable { viewModel.exitDriveMode() }
+                        .testTag("exit_drive_mode_button")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Baigti važiavimą",
+                            tint = RadarCrimson,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Baigti",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                // Bottom-Right "Pranešti" FAB — ONLY shown in Drive Mode!
+                ExtendedFloatingActionButton(
+                    onClick = { showReportSheet = true },
+                    containerColor = AcidLime,
+                    contentColor = OnAcidLime,
+                    icon = { Icon(Icons.Filled.Warning, contentDescription = null) },
+                    text = { Text("Pranešti", fontWeight = FontWeight.Bold) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .then(bottomPaddingMod)
+                        .padding(end = 14.dp, bottom = 18.dp)
+                        .testTag("open_report_sheet_fab")
+                )
+            } else {
+                // Idle Mode Bottom-Right "Važiuoti" FAB (enters Waze 3D Drive Mode!)
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        if (!hasLocationPermission) {
+                            onRequestLocationPermission()
+                        } else {
+                            viewModel.startFreeDrive()
+                        }
+                    },
+                    containerColor = AcidLime,
+                    contentColor = OnAcidLime,
+                    icon = { Icon(Icons.Filled.Navigation, contentDescription = null) },
+                    text = { Text("Važiuoti", fontWeight = FontWeight.ExtraBold) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 18.dp)
+                        .testTag("start_drive_mode_fab")
+                )
+            }
+        }
+    }
+
+    // --- Unified Map Filters Sheet (KTVIS, Plovyklos, Degalinės, Aikštelės, Meets) ---
+    if (showFiltersSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showFiltersSheet = false },
+            containerColor = CarbonSurface
+        ) {
+            MapFiltersSheetContent(
+                ktvisEnabled = ktvisEnabled,
+                ktvisLoading = ktvisLoading,
+                enabledPoiTypes = enabledPoiTypes,
+                poisLoading = poisLoading,
+                showMeets = showMeets,
+                meetsCount = meets.size,
+                onToggleKtvis = { viewModel.toggleKtvisLayer() },
+                onTogglePoiType = { type -> viewModel.togglePoiTypes(setOf(type)) },
+                onToggleMeets = { showMeets = !showMeets },
+                onClose = { showFiltersSheet = false }
             )
         }
     }
 
-    // --- 1-Tap Instant Report Bottom Sheet ---
+    // --- 1-Tap Instant Report Bottom Sheet (accessible during Drive Mode) ---
     if (showReportSheet) {
         ModalBottomSheet(
             onDismissRequest = { showReportSheet = false },
@@ -610,7 +852,6 @@ fun MapRadarScreen(
                                         .weight(1f)
                                         .border(1.5.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
                                         .clickable {
-                                            // Instant 1-tap report — no second confirm button!
                                             viewModel.reportRoadAlert(type, "", reportLat, reportLng)
                                             showReportSheet = false
                                         }
@@ -637,7 +878,7 @@ fun MapRadarScreen(
                         }
                     }
 
-                    // Special 1-tap start for Curved GPS Speed Sector -> marks start at current GPS & tracks road turns until Baigti!
+                    // 1-tap start for Curved GPS Speed Sector
                     Surface(
                         color = AmberFlash.copy(alpha = 0.16f),
                         shape = RoundedCornerShape(16.dp),
@@ -676,6 +917,31 @@ fun MapRadarScreen(
                 }
                 Spacer(Modifier.height(28.dp))
             }
+        }
+    }
+
+    // --- Selected Automotive POI Sheet ---
+    selectedPoi?.let { poi ->
+        ModalBottomSheet(
+            onDismissRequest = { selectedPoi = null },
+            containerColor = CarbonSurface
+        ) {
+            val dist = SectorSpeedEngine.haversineMeters(
+                telemetry.latitude,
+                telemetry.longitude,
+                poi.latitude,
+                poi.longitude
+            )
+            AutomotivePoiSheetContent(
+                poi = poi,
+                distanceMeters = dist,
+                routeLoading = routeLoading,
+                onNavigateClick = {
+                    val target = poi
+                    selectedPoi = null
+                    viewModel.startRouteToPoint(target.latitude, target.longitude, target.name)
+                }
+            )
         }
     }
 
@@ -751,28 +1017,88 @@ fun MapRadarScreen(
         }
     }
 
-    // --- Selected Speed Sector Details Sheet ---
+    // --- Selected Speed Sector Details Sheet (with KTVIS Direction Badge + Edit/Delete for Creator or Admin) ---
     selectedSector?.let { sector ->
+        val canManageCustomSector = !sector.isOfficialKtvis &&
+            (sector.creatorUid == viewModel.currentUserId || viewModel.isCurrentUserAdmin)
         ModalBottomSheet(
             onDismissRequest = { selectedSector = null },
             containerColor = CarbonSurface
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Speed, contentDescription = null, tint = AmberFlash, modifier = Modifier.size(28.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(sector.name, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
-                        Text(
-                            "Greičio riba: ${sector.speedLimitKmh} km/h • Atstumas: ${sector.distanceMeters} m",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = AmberFlash
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Filled.Speed, contentDescription = null, tint = AmberFlash, modifier = Modifier.size(28.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(sector.name, style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
+                            Text(
+                                "Greičio riba: ${sector.speedLimitKmh} km/h • Atstumas: ${sector.distanceMeters} m",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AmberFlash
+                            )
+                            if (!sector.isOfficialKtvis && sector.creatorName.isNotBlank()) {
+                                Text(
+                                    "Sukūrė: ${sector.creatorName}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+                    if (canManageCustomSector) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    val target = sector
+                                    selectedSector = null
+                                    editingCustomSector = target
+                                },
+                                modifier = Modifier.testTag("map_edit_custom_sector_button")
+                            ) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Redaguoti sektorių", tint = NitroCyan)
+                            }
+                            IconButton(
+                                onClick = {
+                                    val target = sector
+                                    selectedSector = null
+                                    deletingCustomSector = target
+                                },
+                                modifier = Modifier.testTag("map_delete_custom_sector_button")
+                            ) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Pašalinti sektorių", tint = RadarCrimson)
+                            }
+                        }
                     }
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    color = NitroCyan.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, NitroCyan.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                ) {
+                    Text(
+                        text = buildString {
+                            append("Matavimo kryptis: ${sector.direction.badgeLt}")
+                            if (sector.directionNote.isNotBlank()) {
+                                append(" (${sector.directionNote})")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NitroCyan,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
                 Text(
-                    "Važiuojant realiai, matavimas įsijungia automatiškai prie sektoriaus pradžios. Taip pat gali paleisti rankinį sekimą arba išbandyti įspėjimus.",
+                    "Važiuojant realiai tinkama kryptimi, matavimas įsijungia automatiškai prie sektoriaus pradžios.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
@@ -802,9 +1128,142 @@ fun MapRadarScreen(
                         Text("Išbandyti sektorių")
                     }
                 }
+                if (canManageCustomSector) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                val target = sector
+                                selectedSector = null
+                                editingCustomSector = target
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.Edit, contentDescription = null, tint = NitroCyan, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Redaguoti", color = NitroCyan)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val target = sector
+                                selectedSector = null
+                                deletingCustomSector = target
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = null, tint = RadarCrimson, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Pašalinti", color = RadarCrimson)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(24.dp))
             }
         }
+    }
+
+    // Edit User-Created Speed Sector Dialog
+    editingCustomSector?.let { sector ->
+        var nameInput by remember(sector) { mutableStateOf(sector.name) }
+        var limitInput by remember(sector) { mutableStateOf(sector.speedLimitKmh.toString()) }
+
+        AlertDialog(
+            onDismissRequest = { editingCustomSector = null },
+            containerColor = CarbonSurface,
+            title = { Text("Redaguoti sektorinį matuoklį", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it.take(80) },
+                        label = { Text("Sektoriaus pavadinimas") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Greičio riba (km/h)", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        listOf(50, 70, 80, 90, 100, 110, 130).forEach { preset ->
+                            FilterChip(
+                                selected = limitInput.toIntOrNull() == preset,
+                                onClick = { limitInput = preset.toString() },
+                                label = { Text("$preset") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AcidLime,
+                                    selectedLabelColor = OnAcidLime
+                                )
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = limitInput,
+                        onValueChange = { limitInput = it.filter(Char::isDigit).take(3) },
+                        label = { Text("Leistinas greitis (20–150 km/h)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                val parsed = limitInput.toIntOrNull()
+                Button(
+                    enabled = nameInput.trim().length >= 2 && parsed != null && parsed in 20..150,
+                    onClick = {
+                        if (parsed != null) {
+                            viewModel.updateCustomSpeedSector(
+                                sectorId = sector.id,
+                                name = nameInput.trim(),
+                                speedLimitKmh = parsed,
+                                active = sector.active
+                            )
+                            editingCustomSector = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AcidLime, contentColor = OnAcidLime)
+                ) {
+                    Text("Išsaugoti", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingCustomSector = null }) {
+                    Text("Atšaukti", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    // Confirm Delete User-Created Speed Sector Dialog
+    deletingCustomSector?.let { sector ->
+        AlertDialog(
+            onDismissRequest = { deletingCustomSector = null },
+            containerColor = CarbonSurface,
+            title = { Text("Pašalinti sektorinį matuoklį?", color = TextPrimary) },
+            text = {
+                Text(
+                    "Ar tikrai norite pašalinti vartotojo sukurtą sektorių „${sector.name}“ (${sector.speedLimitKmh} km/h)?",
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCustomSpeedSector(sector.id)
+                        deletingCustomSector = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RadarCrimson, contentColor = Color.White)
+                ) {
+                    Text("Pašalinti", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingCustomSector = null }) {
+                    Text("Atšaukti", color = TextSecondary)
+                }
+            }
+        )
     }
 
     // --- Selected Friend Driver Card Sheet ---
@@ -836,7 +1295,7 @@ fun MapRadarScreen(
                     )
                 }
                 Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = {
                             val uid = driver.userId
@@ -846,8 +1305,20 @@ fun MapRadarScreen(
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Filled.Person, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text("Profilis")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val d = driver
+                            selectedDriver = null
+                            viewModel.startRouteToPoint(d.latitude, d.longitude, d.displayName)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.Navigation, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Važiuoti")
                     }
                     Button(
                         onClick = {
@@ -857,11 +1328,11 @@ fun MapRadarScreen(
                             onOpenFriendChat(uid, name)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AcidLime, contentColor = OnAcidLime),
-                        modifier = Modifier.weight(1.2f)
+                        modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Rašyti žinutę", fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Žinutė", fontWeight = FontWeight.Bold)
                     }
                 }
                 Spacer(Modifier.height(24.dp))
@@ -869,7 +1340,7 @@ fun MapRadarScreen(
         }
     }
 
-    // --- Selected Meet Sheet (with Delete option for host) ---
+    // --- Selected Meet Sheet (with Navigate + Delete option for host) ---
     selectedMeet?.let { meet ->
         val isCheckedIn = viewModel.currentUserId in meet.checkedInUids
         val isGoing = viewModel.currentUserId in meet.attendeeUids
@@ -932,6 +1403,23 @@ fun MapRadarScreen(
                         Text(if (isCheckedIn) "Išvykti iš spoto" else "Aš spote!", fontWeight = FontWeight.Bold)
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = {
+                        val m = meet
+                        selectedMeet = null
+                        viewModel.startRouteToPoint(m.latitude, m.longitude, m.spotName)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AcidLime, contentColor = OnAcidLime),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.Filled.Navigation, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Važiuoti į spotą", fontWeight = FontWeight.ExtraBold)
+                }
                 Spacer(Modifier.height(24.dp))
             }
         }
@@ -970,11 +1458,92 @@ fun MapRadarScreen(
 }
 
 @Composable
+private fun TopTogglePill(
+    label: String,
+    icon: ImageVector,
+    active: Boolean,
+    activeColor: Color,
+    inactiveColor: Color = TextSecondary,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        color = if (active) activeColor.copy(alpha = 0.18f) else CarbonSurface.copy(alpha = 0.92f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .border(
+                1.dp,
+                if (active) activeColor else ChromeOutline,
+                RoundedCornerShape(16.dp)
+            )
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) activeColor else inactiveColor,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (active) activeColor else inactiveColor,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactPoiChip(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        color = if (selected) accent.copy(alpha = 0.20f) else CarbonSurface.copy(alpha = 0.88f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .border(1.dp, if (selected) accent else ChromeOutline, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) accent else TextSecondary,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) accent else TextSecondary,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
 private fun SpeedometerWithLimitBadge(
     currentSpeedKmh: Int,
     speedLimitKmh: Int,
-    canCycleLimit: Boolean,
-    onCycleLimit: () -> Unit,
+    roadName: String?,
     modifier: Modifier = Modifier
 ) {
     val excessKmh = currentSpeedKmh - speedLimitKmh
@@ -998,12 +1567,11 @@ private fun SpeedometerWithLimitBadge(
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .border(1.5.dp, borderColor, RoundedCornerShape(20.dp))
-                .clickable(enabled = canCycleLimit, onClick = onCycleLimit)
                 .testTag("bottom_left_speedometer")
         ) {
             Column(
                 horizontalAlignment = Alignment.Start,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
             ) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
@@ -1021,13 +1589,16 @@ private fun SpeedometerWithLimitBadge(
                         modifier = Modifier.padding(bottom = 5.dp)
                     )
                 }
-                Text(
-                    text = "MAX $speedLimitKmh km/h",
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isExceeding) borderColor else TextSecondary
-                )
+                if (!roadName.isNullOrBlank()) {
+                    Text(
+                        text = roadName.take(18),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        color = NitroCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -1067,7 +1638,7 @@ private fun SpeedometerWithLimitBadge(
 
 @Composable
 private fun MapIconControl(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
     testTag: String,

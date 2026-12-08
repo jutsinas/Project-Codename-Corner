@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Trasa"
+rootProject.name = "TRASA"
 
 include(":app")

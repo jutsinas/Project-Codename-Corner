@@ -69,9 +69,11 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.authStateFlow
 import com.example.auth.signOut
+import com.example.data.DriveMode
 import com.example.data.GarageCar
 import com.example.data.TrasaRepository
 import com.example.telemetry.LocationTracker
+import com.example.ui.admin.AdminPanelScreen
 import com.example.ui.auth.AuthScreen
 import com.example.ui.garage.CarDetailScreen
 import com.example.ui.garage.CarEditorScreen
@@ -114,6 +116,7 @@ private sealed interface TrasaSubScreen {
     data object CreateMeet : TrasaSubScreen
     data class EditCar(val car: GarageCar?) : TrasaSubScreen
     data object EditProfile : TrasaSubScreen
+    data object AdminPanel : TrasaSubScreen
 }
 
 class MainActivity : ComponentActivity() {
@@ -180,6 +183,7 @@ private fun AuthenticatedTrasaShell(
     val snackbarHostState = remember { SnackbarHostState() }
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val streamError by viewModel.streamError.collectAsStateWithLifecycle()
+    val driveMode by viewModel.driveMode.collectAsStateWithLifecycle()
 
     LaunchedEffect(snackbarMessage) {
         val msg = snackbarMessage
@@ -213,9 +217,16 @@ private fun AuthenticatedTrasaShell(
                 grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
     }
 
-    LaunchedEffect(hasLocationPermission) {
+    val tracker = remember(context) { LocationTracker(context) }
+
+    LaunchedEffect(tracker) {
+        tracker.observeCompassAzimuth().collect { azimuthDeg ->
+            viewModel.onCompassHeading(azimuthDeg)
+        }
+    }
+
+    LaunchedEffect(hasLocationPermission, tracker) {
         if (hasLocationPermission) {
-            val tracker = LocationTracker(context)
             tracker.observeLocationUpdates().collect { sample ->
                 viewModel.onGpsSample(sample)
             }
@@ -319,19 +330,28 @@ private fun AuthenticatedTrasaShell(
             return
         }
 
+        is TrasaSubScreen.AdminPanel -> {
+            AdminPanelScreen(
+                viewModel = viewModel,
+                onBack = { activeSubScreen = TrasaSubScreen.None }
+            )
+            return
+        }
+
         TrasaSubScreen.None -> Unit
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // Use side NavigationRail on landscape phones and tablets so map never overlaps navigation chrome
         val useNavRail = maxWidth >= 600.dp || maxWidth > maxHeight
+        val isDrivingFullscreen = selectedTab == TrasaTab.MAP && driveMode != DriveMode.IDLE
 
         Scaffold(
             containerColor = AsphaltBlack,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
-                if (!useNavRail) {
+                if (!useNavRail && !isDrivingFullscreen) {
                     NavigationBar(
                         containerColor = CarbonSurface,
                         contentColor = AcidLime,
@@ -506,6 +526,9 @@ private fun AuthenticatedTrasaShell(
                             },
                             onOpenMyProfile = {
                                 activeSubScreen = TrasaSubScreen.DriverProfile(currentUserId)
+                            },
+                            onOpenAdminPanel = {
+                                activeSubScreen = TrasaSubScreen.AdminPanel
                             }
                         )
                     }

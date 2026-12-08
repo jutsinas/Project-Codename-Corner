@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Trasa</string>
+    <string name="app_name">TRASA</string>
     <string name="app_tagline">Gyvas draugų žemėlapis, kelio radarai ir sektorinis greitis</string>
     <string name="auth_sign_in_google">Prisijungti su Google</string>
     <string name="auth_signing_in">Jungiamasi…</string>

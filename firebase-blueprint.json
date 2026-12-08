@@ -213,6 +213,31 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["postId", "authorUid", "authorName", "authorHandle", "text", "postVisibility", "allowedViewerUids", "createdAt"]
+    },
+    "KtvisSpeedOverride": {
+      "title": "KtvisSpeedOverride",
+      "description": "Admin-defined speed limit override for an official KTVIS average speed sector, applied live for all drivers.",
+      "type": "object",
+      "properties": {
+        "sectorId": { "type": "string" },
+        "sectorName": { "type": "string" },
+        "speedLimitKmh": { "type": "integer" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sectorId", "sectorName", "speedLimitKmh", "updatedByUid", "updatedAt"]
+    },
+    "AdminSettings": {
+      "title": "AdminSettings",
+      "description": "Admin-only configuration holding a salted SHA-256 PIN hash for unlocking the in-app admin panel.",
+      "type": "object",
+      "properties": {
+        "pinSalt": { "type": "string" },
+        "pinHash": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pinSalt", "pinHash", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -259,6 +284,14 @@
     "/posts/{postId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/PostComment" },
       "description": "Comments posted on automotive photo posts."
+    },
+    "/ktvisOverrides/{sectorId}": {
+      "schema": { "$ref": "#/entities/KtvisSpeedOverride" },
+      "description": "Admin speed limit overrides for official KTVIS sectors, readable by all signed-in drivers."
+    },
+    "/adminSettings/{docId}": {
+      "schema": { "$ref": "#/entities/AdminSettings" },
+      "description": "Admin-only salted SHA-256 PIN hash configuration."
     }
   }
 }

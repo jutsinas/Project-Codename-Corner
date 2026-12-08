@@ -33,7 +33,21 @@ class TrasaRepository(
 
     private fun requireUserId(): String =
         auth.currentUser?.uid
-            ?: throw IllegalStateException("Norint naudoti Trasa reikia prisijungti su Google.")
+            ?: throw IllegalStateException("Norint naudoti TRASA reikia prisijungti su Google.")
+
+    fun isCurrentUserAdmin(): Boolean {
+        val user = auth.currentUser ?: return false
+        return user.isEmailVerified &&
+            user.email.equals(ADMIN_EMAIL, ignoreCase = true)
+    }
+
+    companion object {
+        const val ADMIN_EMAIL = "justinas2003@gmail.com"
+        private val VALID_ID_REGEX = Regex("[^a-zA-Z0-9_\\-]")
+
+        fun sanitizeFirestoreId(raw: String): String =
+            raw.replace(VALID_ID_REGEX, "_").take(120).ifBlank { "item" }
+    }
 
     private fun <T> Flow<T>.handleStreamError(uid: String, path: String, op: OperationType): Flow<T> =
         catch { error ->
@@ -1046,6 +1060,227 @@ class TrasaRepository(
         return try {
             require(postId.isNotBlank())
             db.collection("posts").document(postId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Admin Panel: KTVIS Speed Overrides, PIN Config, & Alert Moderation ---
+
+    fun observeKtvisOverrides(uid: String): Flow<Map<String, KtvisSpeedOverride>> = flow {
+        val path = "ktvisOverrides"
+        emitAll(
+            db.collection("ktvisOverrides")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(KtvisSpeedOverride::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .associateBy { it.sectorId.ifBlank { it.id } }
+                }
+                .handleStreamError(uid, path, OperationType.LIST)
+        )
+    }
+
+    fun observeAllAlertsForAdmin(uid: String): Flow<List<RoadAlert>> = flow {
+        val path = "roadAlerts"
+        emitAll(
+            db.collection("roadAlerts")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(RoadAlert::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .handleStreamError(uid, path, OperationType.LIST)
+        )
+    }
+
+    fun observeAdminPinConfig(uid: String): Flow<AdminPinConfig?> = flow {
+        val path = "adminSettings/config"
+        emitAll(
+            db.collection("adminSettings").document("config")
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(AdminPinConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else null
+                }
+                .handleStreamError(uid, path, OperationType.GET)
+        )
+    }
+
+    suspend fun saveAdminPinConfig(pinSalt: String, pinHash: String): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (!isCurrentUserAdmin()) {
+            return Result.failure(IllegalAccessException("Tik administratorius gali keisti PIN kodą."))
+        }
+        val path = "adminSettings/config"
+        return try {
+            require(pinSalt.length in 16..128) { "Netinkama PIN druska" }
+            require(pinHash.length == 64) { "Netinkamas PIN maišos formatas" }
+            val payload = mapOf(
+                "pinSalt" to pinSalt,
+                "pinHash" to pinHash,
+                "updatedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("adminSettings").document("config").set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setKtvisSpeedOverride(
+        rawSectorId: String,
+        sectorName: String,
+        speedLimitKmh: Int
+    ): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (!isCurrentUserAdmin()) {
+            return Result.failure(IllegalAccessException("Tik administratorius gali keisti KTVIS greičius."))
+        }
+        val safeId = sanitizeFirestoreId(rawSectorId)
+        val path = "ktvisOverrides/$safeId"
+        return try {
+            val payload = mapOf(
+                "sectorId" to safeId,
+                "sectorName" to sectorName.trim().ifBlank { safeId }.take(100),
+                "speedLimitKmh" to speedLimitKmh.coerceIn(20, 150),
+                "updatedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("ktvisOverrides").document(safeId).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteKtvisSpeedOverride(rawSectorId: String): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (!isCurrentUserAdmin()) {
+            return Result.failure(IllegalAccessException("Tik administratorius gali atstatyti KTVIS greitį."))
+        }
+        val safeId = sanitizeFirestoreId(rawSectorId)
+        val path = "ktvisOverrides/$safeId"
+        return try {
+            db.collection("ktvisOverrides").document(safeId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminUpdateRoadAlert(
+        alertId: String,
+        type: AlertType,
+        note: String,
+        active: Boolean
+    ): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (!isCurrentUserAdmin()) {
+            return Result.failure(IllegalAccessException("Tik administratorius gali redaguoti pranešimus."))
+        }
+        val path = "roadAlerts/$alertId"
+        return try {
+            require(alertId.isNotBlank())
+            db.collection("roadAlerts").document(alertId).update(
+                mapOf(
+                    "type" to type.name,
+                    "note" to note.trim().take(160),
+                    "active" to active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminDeleteRoadAlert(alertId: String): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (!isCurrentUserAdmin()) {
+            return Result.failure(IllegalAccessException("Tik administratorius gali trinti pranešimus."))
+        }
+        val path = "roadAlerts/$alertId"
+        return try {
+            require(alertId.isNotBlank())
+            db.collection("roadAlerts").document(alertId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAllSpeedSectorsForAdmin(uid: String): Flow<List<SpeedSector>> = flow {
+        val path = "speedSectors"
+        emitAll(
+            db.collection("speedSectors")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(SpeedSector::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .handleStreamError(uid, path, OperationType.LIST)
+        )
+    }
+
+    suspend fun updateSpeedSector(
+        sectorId: String,
+        name: String,
+        speedLimitKmh: Int,
+        active: Boolean = true
+    ): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val cleanName = name.trim().take(80)
+        if (cleanName.length < 2) {
+            return Result.failure(IllegalArgumentException("Įveskite sektoriaus pavadinimą (bent 2 simboliai)"))
+        }
+        val path = "speedSectors/$sectorId"
+        return try {
+            require(sectorId.isNotBlank())
+            db.collection("speedSectors").document(sectorId).update(
+                mapOf(
+                    "name" to cleanName,
+                    "speedLimitKmh" to speedLimitKmh.coerceIn(20, 150),
+                    "active" to active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSpeedSector(sectorId: String): Result<Unit> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val path = "speedSectors/$sectorId"
+        return try {
+            require(sectorId.isNotBlank())
+            db.collection("speedSectors").document(sectorId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

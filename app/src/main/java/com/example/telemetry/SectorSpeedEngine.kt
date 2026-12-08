@@ -3,10 +3,12 @@ package com.example.telemetry
 import com.example.data.ActiveSectorProgress
 import com.example.data.CompletedSectorResult
 import com.example.data.SectorAlertLevel
+import com.example.data.SectorDirection
 import com.example.data.SpeedSector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.pow
@@ -24,6 +26,7 @@ object SectorSpeedEngine {
     val lastKnownLocation: StateFlow<Pair<Double, Double>?> = _lastKnownLocation.asStateFlow()
 
     private var trackedSector: SpeedSector? = null
+    private var activeRoutePoints: List<Pair<Double, Double>> = emptyList()
     private var entryTimeMs: Long = 0L
     private var accumulatedMeters: Double = 0.0
     private var lastLat: Double? = null
@@ -45,10 +48,12 @@ object SectorSpeedEngine {
         simulationMode: Boolean
     ) {
         trackedSector = sector
+        activeRoutePoints = sector.decodedRoutePoints()
         entryTimeMs = System.currentTimeMillis()
         accumulatedMeters = 0.0
-        lastLat = sector.startLat
-        lastLng = sector.startLng
+        val startPt = activeRoutePoints.firstOrNull() ?: (sector.startLat to sector.startLng)
+        lastLat = startPt.first
+        lastLng = startPt.second
         isSimMode = simulationMode
         _completedResult.value = null
 
@@ -78,7 +83,6 @@ object SectorSpeedEngine {
         val fraction = (accumulatedMeters / total).toFloat().coerceIn(0f, 1f)
         val elapsedSec = ((System.currentTimeMillis() - entryTimeMs) / 1000L).coerceAtLeast(1L)
 
-        // Blend previous simulated average with current speed cleanly using distance/time
         val prev = _activeSector.value
         val prevTimeWeighted = if (prev != null && prev.traveledMeters > 0.0 && prev.averageSpeedKmh > 0.1) {
             (prev.traveledMeters / (prev.averageSpeedKmh / 3.6))
@@ -87,7 +91,8 @@ object SectorSpeedEngine {
         val avgSpeed = if (effectiveTimeSec > 0.0) (accumulatedMeters / effectiveTimeSec) * 3.6 else targetSpeedKmh.toDouble()
         val level = evaluateAlertLevel(avgSpeed, sector.speedLimitKmh)
 
-        val (interpLat, interpLng) = interpolateAlongPolyline(sector.decodedRoutePoints(), fraction)
+        val route = activeRoutePoints.ifEmpty { sector.decodedRoutePoints() }
+        val (interpLat, interpLng) = interpolateAlongPolyline(route, fraction)
 
         if (fraction >= 1f) {
             finishSector(sector, avgSpeed, elapsedSec, simulationMode = true)
@@ -112,6 +117,7 @@ object SectorSpeedEngine {
         longitude: Double,
         currentSpeedKmh: Int,
         sectors: List<SpeedSector>,
+        headingDeg: Double = Double.NaN,
         nowMs: Long = System.currentTimeMillis()
     ) {
         _lastKnownLocation.value = latitude to longitude
@@ -119,26 +125,49 @@ object SectorSpeedEngine {
 
         val active = trackedSector
         if (active == null) {
-            // Auto-enter when within 120m of any sector's start gate
-            val nearby = sectors.firstOrNull { sector ->
-                haversineMeters(latitude, longitude, sector.startLat, sector.startLng) <= 120.0
+            // Directional auto-enter: checks entry gate + heading alignment (and both gates for BIDIRECTIONAL)
+            var matchedSector: SpeedSector? = null
+            var matchedPoints: List<Pair<Double, Double>> = emptyList()
+
+            for (sector in sectors) {
+                val pts = sector.decodedRoutePoints()
+                if (pts.size < 2) continue
+
+                val distToStart = haversineMeters(latitude, longitude, pts.first().first, pts.first().second)
+                if (distToStart <= 120.0 && headingMatchesEntry(pts, headingDeg, currentSpeedKmh)) {
+                    matchedSector = sector
+                    matchedPoints = pts
+                    break
+                }
+
+                if (sector.direction == SectorDirection.BIDIRECTIONAL) {
+                    val reversed = pts.reversed()
+                    val distToEnd = haversineMeters(latitude, longitude, reversed.first().first, reversed.first().second)
+                    if (distToEnd <= 120.0 && headingMatchesEntry(reversed, headingDeg, currentSpeedKmh)) {
+                        matchedSector = sector
+                        matchedPoints = reversed
+                        break
+                    }
+                }
             }
-            if (nearby != null) {
-                trackedSector = nearby
+
+            if (matchedSector != null) {
+                trackedSector = matchedSector
+                activeRoutePoints = matchedPoints
                 entryTimeMs = nowMs
                 accumulatedMeters = 0.0
                 lastLat = latitude
                 lastLng = longitude
                 _completedResult.value = null
                 _activeSector.value = ActiveSectorProgress(
-                    sector = nearby,
+                    sector = matchedSector,
                     currentSpeedKmh = currentSpeedKmh,
                     averageSpeedKmh = currentSpeedKmh.toDouble(),
                     traveledMeters = 0.0,
-                    remainingMeters = nearby.distanceMeters.toDouble(),
+                    remainingMeters = matchedSector.distanceMeters.toDouble(),
                     elapsedSeconds = 0L,
                     progressFraction = 0f,
-                    alertLevel = evaluateAlertLevel(currentSpeedKmh.toDouble(), nearby.speedLimitKmh),
+                    alertLevel = evaluateAlertLevel(currentSpeedKmh.toDouble(), matchedSector.speedLimitKmh),
                     simulationMode = false
                 )
             }
@@ -149,16 +178,17 @@ object SectorSpeedEngine {
         val prevLng = lastLng
         if (prevLat != null && prevLng != null) {
             val deltaM = haversineMeters(prevLat, prevLng, latitude, longitude)
-            // Guard against GPS jitter spikes
-            if (deltaM in 1.5..600.0) {
+            if (deltaM in 1.0..600.0) {
                 accumulatedMeters += deltaM
             }
         }
         lastLat = latitude
         lastLng = longitude
 
+        val route = activeRoutePoints.ifEmpty { active.decodedRoutePoints() }
+        val exitGate = route.last()
         val elapsedSec = ((nowMs - entryTimeMs) / 1000L).coerceAtLeast(1L)
-        val distanceToEnd = haversineMeters(latitude, longitude, active.endLat, active.endLng)
+        val distanceToEnd = haversineMeters(latitude, longitude, exitGate.first, exitGate.second)
         val total = active.distanceMeters.toDouble().coerceAtLeast(100.0)
         val avgSpeed = if (accumulatedMeters >= 20.0) {
             (accumulatedMeters / elapsedSec) * 3.6
@@ -171,6 +201,9 @@ object SectorSpeedEngine {
             val finalDistance = maxOf(accumulatedMeters, total)
             val finalAvg = (finalDistance / elapsedSec) * 3.6
             finishSector(active, finalAvg, elapsedSec, simulationMode = false)
+        } else if (accumulatedMeters > total * 1.65 && distanceToEnd > 500.0) {
+            // Driver likely turned off the sector highway; clear gracefully
+            cancelActiveSector()
         } else {
             val progress = ((total - distanceToEnd) / total).toFloat().coerceIn(0f, 0.99f)
             _activeSector.value = ActiveSectorProgress(
@@ -185,6 +218,21 @@ object SectorSpeedEngine {
                 simulationMode = false
             )
         }
+    }
+
+    private fun headingMatchesEntry(
+        orientedPoints: List<Pair<Double, Double>>,
+        headingDeg: Double,
+        speedKmh: Int
+    ): Boolean {
+        if (speedKmh < 12 || headingDeg.isNaN() || orientedPoints.size < 2) return true
+        val start = orientedPoints.first()
+        val lookAheadIdx = orientedPoints.indexOfFirst { pt ->
+            haversineMeters(start.first, start.second, pt.first, pt.second) >= 40.0
+        }.let { if (it <= 0) orientedPoints.lastIndex else it }
+        val target = orientedPoints[lookAheadIdx]
+        val sectorBearing = bearingDegrees(start.first, start.second, target.first, target.second)
+        return angleDeltaDegrees(headingDeg, sectorBearing) <= 75.0
     }
 
     private fun finishSector(
@@ -203,12 +251,14 @@ object SectorSpeedEngine {
             simulationMode = simulationMode
         )
         trackedSector = null
+        activeRoutePoints = emptyList()
         isSimMode = false
         _activeSector.value = null
     }
 
     fun cancelActiveSector() {
         trackedSector = null
+        activeRoutePoints = emptyList()
         isSimMode = false
         _activeSector.value = null
     }
@@ -224,6 +274,21 @@ object SectorSpeedEngine {
         val a = sin(dLat / 2).pow(2) +
             cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2)
         return 2 * r * atan2(sqrt(a), sqrt(1 - a))
+    }
+
+    fun bearingDegrees(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val phi1 = Math.toRadians(lat1)
+        val phi2 = Math.toRadians(lat2)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val y = sin(dLon) * cos(phi2)
+        val x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLon)
+        val deg = Math.toDegrees(atan2(y, x))
+        return (deg + 360.0) % 360.0
+    }
+
+    fun angleDeltaDegrees(a: Double, b: Double): Double {
+        val diff = abs(((a - b + 540.0) % 360.0) - 180.0)
+        return diff
     }
 
     fun polylineDistanceMeters(points: List<Pair<Double, Double>>): Double {

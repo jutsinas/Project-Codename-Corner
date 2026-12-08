@@ -13,7 +13,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.trasa.vkmrqp"
+    applicationId = "com.j1.trasa.vkmrqp"
     minSdk = 24
     targetSdk = 36
     versionCode = 1

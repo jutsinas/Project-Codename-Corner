@@ -1,45 +1,57 @@
 package com.example.ui.map
 
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.LocalCarWash
+import androidx.compose.material.icons.filled.LocalGasStation
+import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.LocalPolice
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Traffic
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -47,14 +59,19 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,36 +80,43 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.data.AlertType
+import com.example.data.AutomotivePoi
+import com.example.data.AutomotivePoiType
 import com.example.data.CarMeet
+import com.example.data.DestinationPin
+import com.example.data.DriveMode
 import com.example.data.DriverLocation
+import com.example.data.NavigationRoute
 import com.example.data.RoadAlert
+import com.example.data.SectorDirection
 import com.example.data.SpeedSector
+import com.example.telemetry.RoadSnapper
 import com.example.telemetry.SectorSpeedEngine
 import com.example.ui.theme.AcidLime
 import com.example.ui.theme.AmberFlash
 import com.example.ui.theme.AsphaltBlack
-import com.example.ui.theme.CarbonSurface
-import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NitroCyan
-import com.example.ui.theme.OnAcidLime
 import com.example.ui.theme.RadarCrimson
 import com.example.ui.theme.SectorSafeGreen
-import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import okhttp3.OkHttpClient
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan
+import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sinh
 import kotlin.math.tan
 
 private const val TILE_PX = 256.0
-private const val OSM_USER_AGENT = "TrasaMotorsportApp/1.0 (Android; OpenStreetMap)"
+private const val OSM_USER_AGENT = "TRASAMotorsportApp/1.0 (Android; OpenStreetMap)"
 
 /**
  * Dark-night motorsport color matrix applied to standard keyless OpenStreetMap tiles.
@@ -135,6 +159,30 @@ object WebMercator {
     }
 }
 
+private data class MarkerHitTarget(
+    val x: Float,
+    val y: Float,
+    val radiusPx: Float,
+    val priority: Int,
+    val onHit: () -> Unit
+)
+
+private data class AlertCluster(
+    val x: Float,
+    val y: Float,
+    val lat: Double,
+    val lng: Double,
+    val items: List<RoadAlert>
+)
+
+private data class PoiCluster(
+    val x: Float,
+    val y: Float,
+    val lat: Double,
+    val lng: Double,
+    val items: List<AutomotivePoi>
+)
+
 @Composable
 fun rememberOsmImageLoader(): ImageLoader {
     val context = LocalContext.current
@@ -154,9 +202,18 @@ fun rememberOsmImageLoader(): ImageLoader {
     }
 }
 
+private fun shortestAngleLerp(currentDeg: Double, targetDeg: Double, factor: Double): Double {
+    val delta = (((targetDeg - currentDeg) + 540.0) % 360.0) - 180.0
+    return (currentDeg + delta * factor + 360.0) % 360.0
+}
+
 /**
- * Keyless interactive dark-styled OpenStreetMap view for Trasa.
- * Strictly clipped to bounds so tiles never bleed over bottom/side navigation chrome in any orientation.
+ * High-performance 60 FPS dark-styled OpenStreetMap view for TRASA.
+ * - Single-Canvas marker & polyline renderer with strict viewport culling + zoom clustering (zero radar lag)
+ * - Exact mathematical coordinate centering (eliminates pin / GPS dot offset on all densities)
+ * - 3D perspective tilt + heading-up rotation in Waze-style Drive Mode
+ * - 60 FPS predictive smoothing for self & friends' real-time locations
+ * - Long-press destination selection and tap hit-testing across clusters, POIs, radars, sectors, meets, and friends
  */
 @Composable
 fun OpenStreetMapView(
@@ -165,123 +222,548 @@ fun OpenStreetMapView(
     zoom: Float,
     myLat: Double,
     myLng: Double,
+    myHeadingDeg: Double = 0.0,
+    mySpeedMps: Double = 0.0,
+    myFixTimestampMs: Long = 0L,
+    driveMode: DriveMode = DriveMode.IDLE,
+    followMyLocation: Boolean = false,
     currentUserId: String,
     locations: List<DriverLocation>,
     alerts: List<RoadAlert>,
     sectors: List<SpeedSector>,
     meets: List<CarMeet>,
+    automotivePois: List<AutomotivePoi> = emptyList(),
     showMeets: Boolean,
     recordingRoutePoints: List<Pair<Double, Double>>,
+    activeRoute: NavigationRoute? = null,
+    destinationPin: DestinationPin? = null,
     onCameraChange: (lat: Double, lng: Double, zoom: Float) -> Unit,
+    onViewportBoundsChange: (south: Double, west: Double, north: Double, east: Double, zoom: Float) -> Unit = { _, _, _, _, _ -> },
+    onMapLongPress: (lat: Double, lng: Double) -> Unit = { _, _ -> },
     onAlertClick: (RoadAlert) -> Unit,
     onSectorClick: (SpeedSector) -> Unit,
     onDriverClick: (DriverLocation) -> Unit,
     onMeetClick: (CarMeet) -> Unit,
+    onPoiClick: (AutomotivePoi) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val imageLoader = rememberOsmImageLoader()
 
-    val latestLat by rememberUpdatedState(centerLat)
-    val latestLng by rememberUpdatedState(centerLng)
-    val latestZoom by rememberUpdatedState(zoom)
+    // --- 1. 60 FPS Predictive Real-Time Smoother (Self + Friends) ---
+    var smoothMyLat by remember { mutableDoubleStateOf(myLat) }
+    var smoothMyLng by remember { mutableDoubleStateOf(myLng) }
+    var smoothHeading by remember { mutableDoubleStateOf(myHeadingDeg) }
+
+    val smoothFriendCoords = remember { mutableStateMapOf<String, Pair<Double, Double>>() }
+    var frameTick by remember { mutableLongStateOf(0L) }
+
+    val latestMyLat by rememberUpdatedState(myLat)
+    val latestMyLng by rememberUpdatedState(myLng)
+    val latestMyHeading by rememberUpdatedState(myHeadingDeg)
+    val latestMySpeedMps by rememberUpdatedState(mySpeedMps)
+    val latestFixTimeMs by rememberUpdatedState(myFixTimestampMs)
+    val latestLocations by rememberUpdatedState(locations)
+    val latestActiveRoute by rememberUpdatedState(activeRoute)
+
+    LaunchedEffect(Unit) {
+        var lastFrameNs = 0L
+        while (true) {
+            withFrameNanos { frameNs ->
+                val dtSec = if (lastFrameNs == 0L) 0.016 else ((frameNs - lastFrameNs) / 1_000_000_000.0).coerceIn(0.004, 0.08)
+                lastFrameNs = frameNs
+
+                // Velocity-based dead-reckoning prediction between GPS updates (capped at 1.4s),
+                // snapped smoothly onto the active road polyline so the car glides along curves without drift!
+                var targetLat = latestMyLat
+                var targetLng = latestMyLng
+                var targetHeading = latestMyHeading
+                val speedMps = latestMySpeedMps
+                if (speedMps >= 1.2 && latestFixTimeMs > 0L) {
+                    val elapsedSinceFix = ((System.currentTimeMillis() - latestFixTimeMs) / 1000.0).coerceIn(0.0, 1.4)
+                    val predMeters = speedMps * elapsedSinceFix * 0.85
+                    val projected = RoadSnapper.projectAlongBearing(
+                        lat = latestMyLat,
+                        lng = latestMyLng,
+                        bearingDeg = latestMyHeading,
+                        distanceMeters = predMeters
+                    )
+                    val routePts = latestActiveRoute?.points
+                    if (routePts != null && routePts.size >= 2) {
+                        val snapped = RoadSnapper.snapToPolyline(
+                            lat = projected.first,
+                            lng = projected.second,
+                            polyline = routePts,
+                            maxSnapMeters = 40.0
+                        )
+                        if (snapped != null) {
+                            targetLat = snapped.snappedLat
+                            targetLng = snapped.snappedLng
+                            if (RoadSnapper.absAngleDiffDeg(latestMyHeading, snapped.segmentBearingDeg) <= 65.0) {
+                                targetHeading = snapped.segmentBearingDeg
+                            }
+                        } else {
+                            targetLat = projected.first
+                            targetLng = projected.second
+                        }
+                    } else {
+                        targetLat = projected.first
+                        targetLng = projected.second
+                    }
+                }
+
+                // Critically-damped smooth interpolation (zero jumping, instant glide)
+                val posAlpha = (1.0 - kotlin.math.exp(-dtSec * 9.5)).coerceIn(0.06, 0.48)
+                val distJump = hypot(targetLat - smoothMyLat, targetLng - smoothMyLng)
+                var changed = false
+                if (distJump > 0.02) {
+                    smoothMyLat = targetLat
+                    smoothMyLng = targetLng
+                    changed = true
+                } else if (distJump > 1e-7) {
+                    smoothMyLat += (targetLat - smoothMyLat) * posAlpha
+                    smoothMyLng += (targetLng - smoothMyLng) * posAlpha
+                    changed = true
+                }
+
+                val headDelta = abs((((targetHeading - smoothHeading) + 540.0) % 360.0) - 180.0)
+                if (headDelta > 0.2) {
+                    smoothHeading = shortestAngleLerp(smoothHeading, targetHeading, (dtSec * 7.5).coerceIn(0.05, 0.35))
+                    changed = true
+                }
+
+                // Smoothly glide friends' car coordinates between 1.5s Firestore snapshots
+                val friendAlpha = (1.0 - kotlin.math.exp(-dtSec * 4.5)).coerceIn(0.04, 0.30)
+                latestLocations.forEach { driver ->
+                    if (driver.userId != currentUserId && driver.sharingActive) {
+                        val prev = smoothFriendCoords[driver.userId]
+                        if (prev == null || hypot(driver.latitude - prev.first, driver.longitude - prev.second) > 0.03) {
+                            smoothFriendCoords[driver.userId] = driver.latitude to driver.longitude
+                            changed = true
+                        } else {
+                            val d = hypot(driver.latitude - prev.first, driver.longitude - prev.second)
+                            if (d > 1e-7) {
+                                smoothFriendCoords[driver.userId] =
+                                    (prev.first + (driver.latitude - prev.first) * friendAlpha) to
+                                        (prev.second + (driver.longitude - prev.second) * friendAlpha)
+                                changed = true
+                            }
+                        }
+                    }
+                }
+
+                if (changed) {
+                    frameTick++
+                }
+            }
+        }
+    }
+
+    // --- 2. Waze 3D Tilt, Heading-Up Camera & Smooth Zoom/Pan Animation Engine ---
+    val isDriveMode = driveMode != DriveMode.IDLE
+    val tiltDeg by animateFloatAsState(
+        targetValue = if (isDriveMode) 31f else 0f,
+        animationSpec = tween(durationMillis = 420),
+        label = "drive_tilt"
+    )
+    val pivotYFraction by animateFloatAsState(
+        targetValue = if (isDriveMode) 0.72f else 0.5f,
+        animationSpec = tween(durationMillis = 420),
+        label = "drive_pivot_y"
+    )
+    val mapRotationDeg = if (isDriveMode && followMyLocation) -smoothHeading.toFloat() else 0f
+
+    // Smooth camera center & zoom interpolator (powers smooth fly-to on recenter/search, smooth zoom +/- buttons, and speed-adaptive zoom!)
+    var smoothCamLat by remember { mutableDoubleStateOf(centerLat) }
+    var smoothCamLng by remember { mutableDoubleStateOf(centerLng) }
+    var smoothZoom by remember { mutableDoubleStateOf(zoom.toDouble()) }
+    var isUserDragging by remember { mutableLongStateOf(0L) }
+
+    val targetCameraLat = if (isDriveMode && followMyLocation) smoothMyLat else centerLat
+    val targetCameraLng = if (isDriveMode && followMyLocation) smoothMyLng else centerLng
+    val latestTargetCamLat by rememberUpdatedState(targetCameraLat)
+    val latestTargetCamLng by rememberUpdatedState(targetCameraLng)
+    val latestTargetZoom by rememberUpdatedState(zoom.toDouble())
+    val latestFollowMyLocation by rememberUpdatedState(followMyLocation)
+    val latestIsDriveMode by rememberUpdatedState(isDriveMode)
+
+    LaunchedEffect(Unit) {
+        var lastCamNs = 0L
+        while (true) {
+            withFrameNanos { nowNs ->
+                val dt = if (lastCamNs == 0L) 0.016 else ((nowNs - lastCamNs) / 1_000_000_000.0).coerceIn(0.004, 0.08)
+                lastCamNs = nowNs
+
+                val draggingRecently = (System.currentTimeMillis() - isUserDragging) < 90L
+                var camChanged = false
+
+                // Smoothly interpolate zoom (for + / - buttons, cluster tap zoom, and speed-adaptive zoom in Drive Mode)
+                val zDelta = latestTargetZoom - smoothZoom
+                if (draggingRecently || abs(zDelta) > 4.5) {
+                    if (abs(zDelta) > 1e-4) {
+                        smoothZoom = latestTargetZoom
+                        camChanged = true
+                    }
+                } else if (abs(zDelta) > 0.0015) {
+                    val zRate = if (latestIsDriveMode && latestFollowMyLocation) 4.2 else 9.5
+                    val zAlpha = (1.0 - kotlin.math.exp(-dt * zRate)).coerceIn(0.04, 0.45)
+                    smoothZoom += zDelta * zAlpha
+                    camChanged = true
+                } else if (abs(zDelta) > 1e-5) {
+                    smoothZoom = latestTargetZoom
+                    camChanged = true
+                }
+
+                // Smoothly interpolate camera lat/lng (glides smoothly when pressing MyLocation button or selecting an address)
+                val dLat = latestTargetCamLat - smoothCamLat
+                val dLng = latestTargetCamLng - smoothCamLng
+                val distDeg = hypot(dLat, dLng)
+
+                if (draggingRecently || (latestIsDriveMode && latestFollowMyLocation)) {
+                    // When actively dragging or locked to 60fps smoothMyLat in Drive Mode, follow directly
+                    if (distDeg > 1e-8) {
+                        smoothCamLat = latestTargetCamLat
+                        smoothCamLng = latestTargetCamLng
+                        camChanged = true
+                    }
+                } else if (distDeg > 1.8) {
+                    // Very long jump (> ~180 km): snap directly
+                    smoothCamLat = latestTargetCamLat
+                    smoothCamLng = latestTargetCamLng
+                    camChanged = true
+                } else if (distDeg > 1e-6) {
+                    val panAlpha = (1.0 - kotlin.math.exp(-dt * 9.0)).coerceIn(0.06, 0.45)
+                    smoothCamLat += dLat * panAlpha
+                    smoothCamLng += dLng * panAlpha
+                    camChanged = true
+                } else if (distDeg > 1e-8) {
+                    smoothCamLat = latestTargetCamLat
+                    smoothCamLng = latestTargetCamLng
+                    camChanged = true
+                }
+
+                if (camChanged) {
+                    frameTick++
+                }
+            }
+        }
+    }
+
+    val effCenterLat = smoothCamLat
+    val effCenterLng = smoothCamLng
+    val effZoom = smoothZoom.toFloat().coerceIn(5f, 18.5f)
+
+    // Pre-decode sector polylines once per list update (eliminates per-frame string parsing)
+    val decodedSectors = remember(sectors) {
+        sectors.map { sector ->
+            val pts = sector.decodedRoutePoints()
+            val mid = SectorSpeedEngine.interpolateAlongPolyline(pts, 0.5f)
+            Triple(sector, pts, mid)
+        }
+    }
+
+    // Cached Android Paints for ultra-fast Canvas badges & crisp typography
+    val badgeTextPaint = remember(density) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.White.toArgb()
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textSize = with(density) { 11.sp.toPx() }
+        }
+    }
+    val smallGlyphPaint = remember(density) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AsphaltBlack.toArgb()
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = with(density) { 10.5.sp.toPx() }
+        }
+    }
+    val labelPaint = remember(density) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.White.toArgb()
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textSize = with(density) { 10.5.sp.toPx() }
+        }
+    }
+
+    val latestLat by rememberUpdatedState(effCenterLat)
+    val latestLng by rememberUpdatedState(effCenterLng)
+    val latestZoom by rememberUpdatedState(effZoom)
+    val latestPivotY by rememberUpdatedState(pivotYFraction)
     val latestOnCameraChange by rememberUpdatedState(onCameraChange)
+    val latestOnLongPress by rememberUpdatedState(onMapLongPress)
+
+    // Store hit targets computed on each draw/layout for instant tap detection
+    val hitTargets = remember { ArrayList<MarkerHitTarget>(128) }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF0B0E17))
             .clipToBounds()
-            .pointerInput(Unit) {
-                detectTransformGestures { _, pan, zoomChange, _ ->
-                    val curZoom = latestZoom
-                    val newZoom = (curZoom + (ln(zoomChange.coerceIn(0.5f, 2f)) / ln(2.0)).toFloat())
-                        .coerceIn(5f, 18.5f)
-                    val (wx, wy) = WebMercator.latLngToWorldPx(latestLat, latestLng, curZoom)
-                    val scaleRatio = 2.0.pow((newZoom - curZoom).toDouble())
-                    val newWx = (wx - pan.x) * scaleRatio
-                    val newWy = (wy - pan.y) * scaleRatio
-                    val (newLat, newLng) = WebMercator.worldPxToLatLng(newWx, newWy, newZoom)
-                    latestOnCameraChange(newLat, newLng, newZoom)
-                }
-            }
             .testTag("osm_map_canvas")
     ) {
         val widthPx = with(density) { maxWidth.toPx().toDouble() }
         val heightPx = with(density) { maxHeight.toPx().toDouble() }
-        val widthPxF = widthPx.toFloat()
-        val heightPxF = heightPx.toFloat()
 
-        val (centerWx, centerWy) = WebMercator.latLngToWorldPx(centerLat, centerLng, zoom)
-        val topLeftWx = centerWx - widthPx / 2.0
-        val topLeftWy = centerWy - heightPx / 2.0
+        // Symmetrical 360° overscan around the rotation & tilt pivot:
+        // When the map is tilted 31° and rotated to ANY compass angle (90° East, 180° South, 270° West),
+        // the top of the screen projects into what was originally the left, bottom, or right side of the inner surface!
+        // Making padSide, padTop, and padBottom all >= 0.85 * max(widthPx, heightPx) guarantees 100% tile coverage at ALL 360° angles.
+        val expandFor3D = isDriveMode || tiltDeg > 0.5f || abs(mapRotationDeg) > 0.5f
+        val maxDimPx = maxOf(widthPx, heightPx)
+        val padSidePx = if (expandFor3D) (maxDimPx * 0.82).roundToInt() else 0
+        val padTopPx = if (expandFor3D) (maxDimPx * 0.92).roundToInt() else 0
+        val padBottomPx = if (expandFor3D) (maxDimPx * 0.92).roundToInt() else 0
 
-        val tileZoom = floor(zoom).toInt().coerceIn(5, 18)
-        val tileScale = 2.0.pow((zoom - tileZoom).toDouble())
+        val surfaceWidthPx = widthPx + padSidePx * 2.0
+        val surfaceHeightPx = heightPx + padTopPx + padBottomPx
+        val widthPxF = surfaceWidthPx.toFloat()
+        val heightPxF = surfaceHeightPx.toFloat()
+        val surfaceWidthDp = with(density) { surfaceWidthPx.toFloat().toDp() }
+        val surfaceHeightDp = with(density) { surfaceHeightPx.toFloat().toDp() }
+
+        // Consume frameTick inside this scope so 60fps smoother smoothly updates Canvas
+        @Suppress("UNUSED_VARIABLE")
+        val tick = frameTick
+
+        val (centerWx, centerWy) = WebMercator.latLngToWorldPx(effCenterLat, effCenterLng, effZoom)
+        val anchorLocalX = padSidePx + widthPx * 0.5
+        val anchorLocalY = padTopPx + heightPx * pivotYFraction.toDouble()
+        val topLeftWx = centerWx - anchorLocalX
+        val topLeftWy = centerWy - anchorLocalY
+        val surfacePivotYFraction = (anchorLocalY / surfaceHeightPx).toFloat().coerceIn(0.08f, 0.92f)
+
+        val latestPadSidePx by rememberUpdatedState(padSidePx)
+        val latestPadTopPx by rememberUpdatedState(padTopPx)
+
+        // Notify viewport bounds for debounced OSM Automotive POI loading
+        val (northLat, westLng) = WebMercator.worldPxToLatLng(centerWx - widthPx * 0.5, centerWy - heightPx * 0.5, effZoom)
+        val (southLat, eastLng) = WebMercator.worldPxToLatLng(centerWx + widthPx * 0.5, centerWy + heightPx * 0.5, effZoom)
+        LaunchedEffect(
+            (effCenterLat * 200).roundToInt(),
+            (effCenterLng * 200).roundToInt(),
+            (effZoom * 2).roundToInt()
+        ) {
+            onViewportBoundsChange(southLat, westLng, northLat, eastLng, effZoom)
+        }
+
+        val tileZoom = floor(effZoom).toInt().coerceIn(5, 18)
+        val tileScale = 2.0.pow((effZoom - tileZoom).toDouble())
         val renderedTilePx = (TILE_PX * tileScale).toFloat()
-        val renderedTileDp = with(density) { (renderedTilePx + 1f).toDp() }
+        val renderedTileDp = with(density) { (renderedTilePx + 1.5f).toDp() }
         val maxTileIndex = (1 shl tileZoom)
 
+        // Compute candidate tile range covering the entire symmetrical 3D surface
         val minTx = floor(topLeftWx / renderedTilePx).toInt() - 1
-        val maxTx = ceil((topLeftWx + widthPx) / renderedTilePx).toInt() + 1
-        val minTy = floor(topLeftWy / renderedTilePx).toInt().coerceAtLeast(0)
-        val maxTy = ceil((topLeftWy + heightPx) / renderedTilePx).toInt().coerceAtMost(maxTileIndex - 1)
+        val maxTx = ceil((topLeftWx + surfaceWidthPx) / renderedTilePx).toInt() + 1
+        val minTy = (floor(topLeftWy / renderedTilePx).toInt() - 1).coerceAtLeast(0)
+        val maxTy = (ceil((topLeftWy + surfaceHeightPx) / renderedTilePx).toInt() + 1).coerceAtMost(maxTileIndex - 1)
 
-        // Subtle dark blueprint grid fallback behind tiles
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val step = 64f
-            var x = 0f
-            while (x < size.width) {
-                drawLine(Color(0xFF141B2B), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
-                x += step
-            }
-            var y = 0f
-            while (y < size.height) {
-                drawLine(Color(0xFF141B2B), Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-                y += step
-            }
-        }
-
-        // 1. Standard OpenStreetMap Tiles styled Dark Night Motorsport (No API key!)
-        for (tx in minTx..maxTx) {
-            val wrappedTx = ((tx % maxTileIndex) + maxTileIndex) % maxTileIndex
-            for (ty in minTy..maxTy) {
-                val screenX = (tx * renderedTilePx - topLeftWx).roundToInt()
-                val screenY = (ty * renderedTilePx - topLeftWy).roundToInt()
-                val tileUrl = "https://tile.openstreetmap.org/$tileZoom/$wrappedTx/$ty.png"
-
-                AsyncImage(
-                    model = remember(tileUrl) {
-                        ImageRequest.Builder(context)
-                            .data(tileUrl)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .build()
-                    },
-                    imageLoader = imageLoader,
-                    contentDescription = null,
-                    contentScale = ContentScale.FillBounds,
-                    colorFilter = DarkMotorsportOsmFilter,
-                    modifier = Modifier
-                        .offset { IntOffset(screenX, screenY) }
-                        .size(renderedTileDp)
-                )
-            }
-        }
+        // Radial distance filter from the 3D pivot (rotation-invariant across all 360° headings!)
+        val maxVisibleRadiusPx = hypot(widthPx * 0.65, heightPx * 1.18) + renderedTilePx * 1.25
 
         fun latLngToScreen(lat: Double, lng: Double): Offset {
-            val (wx, wy) = WebMercator.latLngToWorldPx(lat, lng, zoom)
+            val (wx, wy) = WebMercator.latLngToWorldPx(lat, lng, effZoom)
             return Offset((wx - topLeftWx).toFloat(), (wy - topLeftWy).toFloat())
         }
 
-        // 2. Curved Speed Sector Polylines & Live GPS Recording Trail
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val sectorDash = PathEffect.dashPathEffect(floatArrayOf(20f, 12f), 0f)
+        // Pre-cluster Alerts & POIs strictly within expanded surface for 60 FPS performance
+        val cullMarginPx = with(density) { 64.dp.toPx() }
+        val clusterCellPx = with(density) { 54.dp.toPx() }
+        val useClustering = effZoom < 13.4f
 
-            sectors.forEach { sector ->
-                val route = sector.decodedRoutePoints()
-                if (route.size >= 2) {
+        val alertClusters = buildAlertClusters(
+            alerts = alerts,
+            widthPxF = widthPxF,
+            heightPxF = heightPxF,
+            marginPx = cullMarginPx,
+            cellPx = clusterCellPx,
+            enableCluster = useClustering,
+            project = ::latLngToScreen
+        )
+        val poiClusters = buildPoiClusters(
+            pois = automotivePois,
+            widthPxF = widthPxF,
+            heightPxF = heightPxF,
+            marginPx = cullMarginPx,
+            cellPx = clusterCellPx,
+            enableCluster = effZoom < 14.0f,
+            project = ::latLngToScreen
+        )
+
+        // Rebuild interactive hit targets in sync with current screen projections
+        hitTargets.clear()
+        val hitRadius = with(density) { 26.dp.toPx() }
+
+        // 3D perspective + heading-up transform container (symmetrically overscanned 360° to fill top horizon at any rotation!)
+        Box(
+            modifier = Modifier
+                .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                .offset { IntOffset(-padSidePx, -padTopPx) }
+                .size(surfaceWidthDp, surfaceHeightDp)
+                .graphicsLayer {
+                    transformOrigin = TransformOrigin(0.5f, surfacePivotYFraction)
+                    rotationX = tiltDeg
+                    rotationZ = mapRotationDeg
+                    cameraDistance = 28f * density.density
+                }
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoomChange, _ ->
+                        isUserDragging = System.currentTimeMillis()
+                        val curZoom = latestZoom
+                        val newZoom = (curZoom + (ln(zoomChange.coerceIn(0.5f, 2f)) / ln(2.0)).toFloat())
+                            .coerceIn(5f, 18.5f)
+                        val (wx, wy) = WebMercator.latLngToWorldPx(latestLat, latestLng, curZoom)
+                        val scaleRatio = 2.0.pow((newZoom - curZoom).toDouble())
+                        val newWx = (wx - pan.x) * scaleRatio
+                        val newWy = (wy - pan.y) * scaleRatio
+                        val (newLat, newLng) = WebMercator.worldPxToLatLng(newWx, newWy, newZoom)
+                        smoothCamLat = newLat
+                        smoothCamLng = newLng
+                        smoothZoom = newZoom.toDouble()
+                        latestOnCameraChange(newLat, newLng, newZoom)
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { tapOffset ->
+                            var bestTarget: MarkerHitTarget? = null
+                            var bestScore = Float.MAX_VALUE
+                            for (i in 0 until hitTargets.size) {
+                                val t = hitTargets[i]
+                                val d = hypot(tapOffset.x - t.x, tapOffset.y - t.y)
+                                if (d <= t.radiusPx) {
+                                    val score = d - t.priority * 4f
+                                    if (score < bestScore) {
+                                        bestScore = score
+                                        bestTarget = t
+                                    }
+                                }
+                            }
+                            bestTarget?.onHit?.invoke()
+                        },
+                        onLongPress = { pressOffset ->
+                            val curZoom = latestZoom
+                            val (cWx, cWy) = WebMercator.latLngToWorldPx(latestLat, latestLng, curZoom)
+                            val tlWx = cWx - (latestPadSidePx + widthPx * 0.5)
+                            val tlWy = cWy - (latestPadTopPx + heightPx * latestPivotY.toDouble())
+                            val (lat, lng) = WebMercator.worldPxToLatLng(
+                                tlWx + pressOffset.x,
+                                tlWy + pressOffset.y,
+                                curZoom
+                            )
+                            latestOnLongPress(lat, lng)
+                        }
+                    )
+                }
+        ) {
+            // Subtle dark blueprint grid fallback behind tiles
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val step = 64f
+                var x = 0f
+                while (x < size.width) {
+                    drawLine(Color(0xFF141B2B), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                    x += step
+                }
+                var y = 0f
+                while (y < size.height) {
+                    drawLine(Color(0xFF141B2B), Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                    y += step
+                }
+            }
+
+            // 1. Keyless Dark-Night OpenStreetMap Tiles (360° rotation-invariant radial horizon coverage!)
+            val halfTile = renderedTilePx * 0.5
+            for (tx in minTx..maxTx) {
+                val wrappedTx = ((tx % maxTileIndex) + maxTileIndex) % maxTileIndex
+                val rawTileX = tx * renderedTilePx - topLeftWx
+                for (ty in minTy..maxTy) {
+                    val rawTileY = ty * renderedTilePx - topLeftWy
+                    if (expandFor3D) {
+                        val relX = (rawTileX + halfTile) - anchorLocalX
+                        val relY = (rawTileY + halfTile) - anchorLocalY
+                        if (hypot(relX, relY) > maxVisibleRadiusPx) {
+                            continue
+                        }
+                    }
+
+                    val screenX = rawTileX.roundToInt()
+                    val screenY = rawTileY.roundToInt()
+                    val tileUrl = "https://tile.openstreetmap.org/$tileZoom/$wrappedTx/$ty.png"
+
+                    AsyncImage(
+                        model = remember(tileUrl) {
+                            ImageRequest.Builder(context)
+                                .data(tileUrl)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .build()
+                        },
+                        imageLoader = imageLoader,
+                        contentDescription = null,
+                        contentScale = ContentScale.FillBounds,
+                        colorFilter = DarkMotorsportOsmFilter,
+                        modifier = Modifier
+                            .offset { IntOffset(screenX, screenY) }
+                            .size(renderedTileDp)
+                    )
+                }
+            }
+
+            // 2. Single-Pass 60 FPS Vector Canvas (Routes, Sectors + Direction Arrows, POIs, Radars, Meets, Friends, GPS)
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val sectorDash = PathEffect.dashPathEffect(floatArrayOf(18f, 10f), 0f)
+                val densityPx = density.density
+                val counterRotateDeg = -mapRotationDeg
+
+                // A. Active OSRM Road Navigation Route Polyline
+                activeRoute?.let { route ->
+                    if (route.points.size >= 2) {
+                        val screenPts = route.points.map { latLngToScreen(it.first, it.second) }
+                        val routePath = Path().apply {
+                            moveTo(screenPts.first().x, screenPts.first().y)
+                            for (i in 1 until screenPts.size) {
+                                lineTo(screenPts[i].x, screenPts[i].y)
+                            }
+                        }
+                        drawPath(
+                            path = routePath,
+                            color = NitroCyan.copy(alpha = 0.28f),
+                            style = Stroke(width = 16f * densityPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        drawPath(
+                            path = routePath,
+                            color = NitroCyan,
+                            style = Stroke(width = 6.5f * densityPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        drawPath(
+                            path = routePath,
+                            color = AcidLime.copy(alpha = 0.9f),
+                            style = Stroke(width = 2.5f * densityPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        // Destination Finish Ring
+                        val destPos = screenPts.last()
+                        drawDestinationMarker(destPos, densityPx)
+                    }
+                }
+
+                // B. KTVIS & Community Speed Sectors with Directional Arrowheads
+                decodedSectors.forEach { (sector, route, midLatLng) ->
+                    if (route.size < 2) return@forEach
+                    val startScreen = latLngToScreen(route.first().first, route.first().second)
+                    val endScreen = latLngToScreen(route.last().first, route.last().second)
+                    val midScreen = latLngToScreen(midLatLng.first, midLatLng.second)
+
+                    // Quick viewport cull on start/mid/end
+                    val visible = isPointNearViewport(startScreen, widthPxF, heightPxF, cullMarginPx * 2f) ||
+                        isPointNearViewport(endScreen, widthPxF, heightPxF, cullMarginPx * 2f) ||
+                        isPointNearViewport(midScreen, widthPxF, heightPxF, cullMarginPx * 2f)
+                    if (!visible) return@forEach
+
                     val screenPts = route.map { latLngToScreen(it.first, it.second) }
                     val path = Path().apply {
                         moveTo(screenPts.first().x, screenPts.first().y)
@@ -289,246 +771,579 @@ fun OpenStreetMapView(
                             lineTo(screenPts[idx].x, screenPts[idx].y)
                         }
                     }
-                    val lineColor = if (sector.isOfficialKtvis) Color(0xFFFFB300) else AmberFlash
+
+                    val lineColor = when {
+                        sector.direction == SectorDirection.BIDIRECTIONAL -> Color(0xFFFFC107)
+                        sector.isOfficialKtvis -> Color(0xFFFF9800)
+                        else -> AmberFlash
+                    }
+
                     drawPath(
                         path = path,
-                        color = lineColor.copy(alpha = 0.28f),
-                        style = Stroke(width = 16f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        color = lineColor.copy(alpha = 0.24f),
+                        style = Stroke(width = 11f * densityPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
                     drawPath(
                         path = path,
                         color = lineColor,
                         style = Stroke(
-                            width = 6f,
+                            width = 3.5f * densityPx,
                             cap = StrokeCap.Round,
                             join = StrokeJoin.Round,
                             pathEffect = sectorDash
                         )
                     )
-                    val start = screenPts.first()
-                    val end = screenPts.last()
-                    drawCircle(color = SectorSafeGreen, radius = 11f, center = start)
-                    drawCircle(color = AsphaltBlack, radius = 4f, center = start)
-                    drawCircle(color = RadarCrimson, radius = 11f, center = end)
-                    drawCircle(color = AsphaltBlack, radius = 4f, center = end)
-                }
-            }
 
-            // Live curved GPS breadcrumb trail while recording a new Speed Sector
-            if (recordingRoutePoints.isNotEmpty()) {
-                val livePts = recordingRoutePoints.map { latLngToScreen(it.first, it.second) } +
-                    latLngToScreen(myLat, myLng)
-                if (livePts.size >= 2) {
-                    val livePath = Path().apply {
-                        moveTo(livePts.first().x, livePts.first().y)
-                        for (idx in 1 until livePts.size) {
-                            lineTo(livePts[idx].x, livePts[idx].y)
+                    // Draw directional chevron arrowheads along the sector curve!
+                    drawSectorDirectionArrows(
+                        screenPts = screenPts,
+                        bidirectional = sector.direction == SectorDirection.BIDIRECTIONAL,
+                        color = lineColor,
+                        densityPx = densityPx
+                    )
+
+                    // Entry & Exit Gates centered EXACTLY at coordinates
+                    val gateR = 5.5f * densityPx
+                    if (sector.direction == SectorDirection.BIDIRECTIONAL) {
+                        drawCircle(color = NitroCyan, radius = gateR, center = startScreen)
+                        drawCircle(color = AsphaltBlack, radius = gateR * 0.45f, center = startScreen)
+                        drawCircle(color = NitroCyan, radius = gateR, center = endScreen)
+                        drawCircle(color = AsphaltBlack, radius = gateR * 0.45f, center = endScreen)
+                    } else {
+                        // Green entry gate -> Crimson exit gate
+                        drawCircle(color = SectorSafeGreen, radius = gateR, center = startScreen)
+                        drawCircle(color = AsphaltBlack, radius = gateR * 0.45f, center = startScreen)
+                        drawCircle(color = RadarCrimson, radius = gateR, center = endScreen)
+                        drawCircle(color = AsphaltBlack, radius = gateR * 0.45f, center = endScreen)
+                    }
+
+                    // Crisp Speed Limit Midpoint Pill (centered exactly at midScreen, upright in 3D Drive Mode)
+                    if (effZoom >= 10.5f && isPointNearViewport(midScreen, widthPxF, heightPxF, cullMarginPx)) {
+                        val dirGlyph = when (sector.direction) {
+                            SectorDirection.BIDIRECTIONAL -> "⇄"
+                            SectorDirection.FORWARD, SectorDirection.REVERSE -> "→"
                         }
-                    }
-                    drawPath(
-                        path = livePath,
-                        color = AcidLime.copy(alpha = 0.30f),
-                        style = Stroke(width = 18f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                    drawPath(
-                        path = livePath,
-                        color = AcidLime,
-                        style = Stroke(
-                            width = 6f,
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                            pathEffect = sectorDash
-                        )
-                    )
-                }
-                val start = livePts.first()
-                drawCircle(color = AcidLime.copy(alpha = 0.28f), radius = 26f, center = start)
-                drawCircle(color = AcidLime, radius = 12f, center = start)
-                drawCircle(color = AsphaltBlack, radius = 5f, center = start)
-
-                // Subtle waypoint dots along recorded turns
-                livePts.drop(1).dropLast(1).forEach { pt ->
-                    drawCircle(color = AcidLime, radius = 5f, center = pt)
-                }
-            }
-        }
-
-        // 3. Speed Sector Clickable Midpoint Pills (placed on true curve midpoint)
-        sectors.forEach { sector ->
-            val (midLat, midLng) = SectorSpeedEngine.interpolateAlongPolyline(sector.decodedRoutePoints(), 0.5f)
-            val pos = latLngToScreen(midLat, midLng)
-            if (pos.x in -100f..(widthPxF + 100f) && pos.y in -100f..(heightPxF + 100f)) {
-                Surface(
-                    color = AsphaltBlack.copy(alpha = 0.92f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .offset { IntOffset(pos.x.roundToInt() - 48, pos.y.roundToInt() - 18) }
-                        .border(1.5.dp, AmberFlash, RoundedCornerShape(12.dp))
-                        .clickable { onSectorClick(sector) }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Icon(Icons.Filled.Speed, contentDescription = null, tint = AmberFlash, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (sector.isOfficialKtvis) "KTVIS ${sector.speedLimitKmh}" else "VID ${sector.speedLimitKmh}",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
-                            color = AmberFlash
+                        val pillText = "$dirGlyph ${sector.speedLimitKmh}"
+                        rotate(degrees = counterRotateDeg, pivot = midScreen) {
+                            val pillW = 48f * densityPx
+                            val pillH = 21f * densityPx
+                            val topLeft = Offset(midScreen.x - pillW / 2f, midScreen.y - pillH / 2f)
+                            drawRoundRect(
+                                color = AsphaltBlack.copy(alpha = 0.92f),
+                                topLeft = topLeft,
+                                size = Size(pillW, pillH),
+                                cornerRadius = CornerRadius(10f * densityPx, 10f * densityPx)
+                            )
+                            drawRoundRect(
+                                color = lineColor,
+                                topLeft = topLeft,
+                                size = Size(pillW, pillH),
+                                cornerRadius = CornerRadius(10f * densityPx, 10f * densityPx),
+                                style = Stroke(width = 1.5f * densityPx)
+                            )
+                            badgeTextPaint.color = lineColor.toArgb()
+                            val baselineY = midScreen.y - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
+                            drawContext.canvas.nativeCanvas.drawText(pillText, midScreen.x, baselineY, badgeTextPaint)
+                        }
+                        hitTargets += MarkerHitTarget(
+                            x = midScreen.x,
+                            y = midScreen.y,
+                            radiusPx = hitRadius,
+                            priority = 2,
+                            onHit = { onSectorClick(sector) }
                         )
                     }
                 }
-            }
-        }
 
-        // 4. Community Road Alert Pins
-        alerts.forEach { alert ->
-            val pos = latLngToScreen(alert.latitude, alert.longitude)
-            if (pos.x in -80f..(widthPxF + 80f) && pos.y in -80f..(heightPxF + 80f)) {
-                val type = alert.typeEnum()
-                val accent = alertAccentColor(type)
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .offset { IntOffset(pos.x.roundToInt() - 22, pos.y.roundToInt() - 22) }
-                        .clickable { onAlertClick(alert) }
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(AsphaltBlack.copy(alpha = 0.94f))
-                            .border(2.dp, accent, CircleShape)
-                    ) {
-                        Icon(
-                            imageVector = alertIcon(type),
-                            contentDescription = type.labelLt,
-                            tint = accent,
-                            modifier = Modifier.size(20.dp)
+                // C. Live Curved GPS Trail while recording a new Speed Sector
+                if (recordingRoutePoints.isNotEmpty()) {
+                    val livePts = recordingRoutePoints.map { latLngToScreen(it.first, it.second) } +
+                        latLngToScreen(smoothMyLat, smoothMyLng)
+                    if (livePts.size >= 2) {
+                        val livePath = Path().apply {
+                            moveTo(livePts.first().x, livePts.first().y)
+                            for (idx in 1 until livePts.size) {
+                                lineTo(livePts[idx].x, livePts[idx].y)
+                            }
+                        }
+                        drawPath(
+                            path = livePath,
+                            color = AcidLime.copy(alpha = 0.28f),
+                            style = Stroke(width = 12f * densityPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        drawPath(
+                            path = livePath,
+                            color = AcidLime,
+                            style = Stroke(
+                                width = 4f * densityPx,
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round,
+                                pathEffect = sectorDash
+                            )
+                        )
+                    }
+                    val start = livePts.first()
+                    drawCircle(color = AcidLime.copy(alpha = 0.26f), radius = 16f * densityPx, center = start)
+                    drawCircle(color = AcidLime, radius = 7f * densityPx, center = start)
+                    drawCircle(color = AsphaltBlack, radius = 3f * densityPx, center = start)
+                }
+
+                // D. Automotive POIs (Car Washes [Self-Service vs Auto], Fuel Stations, Parking/Rest)
+                poiClusters.forEach { cluster ->
+                    val center = Offset(cluster.x, cluster.y)
+                    if (cluster.items.size == 1) {
+                        val poi = cluster.items.first()
+                        val accent = poiAccentColor(poi.type)
+                        val glyph = poiGlyph(poi.type)
+                        val r = 13f * densityPx
+                        rotate(degrees = counterRotateDeg, pivot = center) {
+                            drawCircle(color = AsphaltBlack.copy(alpha = 0.92f), radius = r, center = center)
+                            drawCircle(color = accent, radius = r, center = center, style = Stroke(width = 2f * densityPx))
+                            smallGlyphPaint.color = accent.toArgb()
+                            val baselineY = center.y - (smallGlyphPaint.descent() + smallGlyphPaint.ascent()) / 2f
+                            drawContext.canvas.nativeCanvas.drawText(glyph, center.x, baselineY, smallGlyphPaint)
+                        }
+                        hitTargets += MarkerHitTarget(
+                            x = center.x,
+                            y = center.y,
+                            radiusPx = hitRadius,
+                            priority = 1,
+                            onHit = { onPoiClick(poi) }
+                        )
+                    } else {
+                        val accent = poiAccentColor(cluster.items.first().type)
+                        val r = 15f * densityPx
+                        rotate(degrees = counterRotateDeg, pivot = center) {
+                            drawCircle(color = AsphaltBlack.copy(alpha = 0.94f), radius = r, center = center)
+                            drawCircle(color = accent, radius = r, center = center, style = Stroke(width = 2.2f * densityPx))
+                            badgeTextPaint.color = accent.toArgb()
+                            val baselineY = center.y - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
+                            drawContext.canvas.nativeCanvas.drawText(
+                                cluster.items.size.toString(),
+                                center.x,
+                                baselineY,
+                                badgeTextPaint
+                            )
+                        }
+                        hitTargets += MarkerHitTarget(
+                            x = center.x,
+                            y = center.y,
+                            radiusPx = hitRadius,
+                            priority = 1,
+                            onHit = {
+                                latestOnCameraChange(cluster.lat, cluster.lng, (effZoom + 2.2f).coerceAtMost(16.5f))
+                            }
                         )
                     }
                 }
-            }
-        }
 
-        // 5. Meets / Spots Pins
-        if (showMeets) {
-            meets.forEach { meet ->
-                val pos = latLngToScreen(meet.latitude, meet.longitude)
-                if (pos.x in -100f..(widthPxF + 100f) && pos.y in -100f..(heightPxF + 100f)) {
-                    Surface(
-                        color = AsphaltBlack.copy(alpha = 0.92f),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .offset { IntOffset(pos.x.roundToInt() - 56, pos.y.roundToInt() - 20) }
-                            .border(1.5.dp, NitroCyan, RoundedCornerShape(14.dp))
-                            .clickable { onMeetClick(meet) }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                        ) {
-                            Icon(Icons.Filled.Flag, contentDescription = null, tint = NitroCyan, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = meet.spotName.take(12),
-                                style = MaterialTheme.typography.labelSmall,
+                // E. KTVIS & Community Road Alert Pins / Clusters (exact-centered, 60 FPS!)
+                alertClusters.forEach { cluster ->
+                    val center = Offset(cluster.x, cluster.y)
+                    if (cluster.items.size == 1) {
+                        val alert = cluster.items.first()
+                        val type = alert.typeEnum()
+                        val accent = alertAccentColor(type)
+                        val glyph = alertGlyph(type)
+                        val r = 14.5f * densityPx
+                        rotate(degrees = counterRotateDeg, pivot = center) {
+                            drawCircle(color = accent.copy(alpha = 0.22f), radius = r + 3.5f * densityPx, center = center)
+                            drawCircle(color = AsphaltBlack.copy(alpha = 0.95f), radius = r, center = center)
+                            drawCircle(color = accent, radius = r, center = center, style = Stroke(width = 2.2f * densityPx))
+                            smallGlyphPaint.color = accent.toArgb()
+                            val baselineY = center.y - (smallGlyphPaint.descent() + smallGlyphPaint.ascent()) / 2f
+                            drawContext.canvas.nativeCanvas.drawText(glyph, center.x, baselineY, smallGlyphPaint)
+                        }
+                        hitTargets += MarkerHitTarget(
+                            x = center.x,
+                            y = center.y,
+                            radiusPx = hitRadius,
+                            priority = 3,
+                            onHit = { onAlertClick(alert) }
+                        )
+                    } else {
+                        val r = 16.5f * densityPx
+                        rotate(degrees = counterRotateDeg, pivot = center) {
+                            drawCircle(color = AmberFlash.copy(alpha = 0.24f), radius = r + 4f * densityPx, center = center)
+                            drawCircle(color = AsphaltBlack.copy(alpha = 0.95f), radius = r, center = center)
+                            drawCircle(color = AmberFlash, radius = r, center = center, style = Stroke(width = 2.4f * densityPx))
+                            badgeTextPaint.color = AmberFlash.toArgb()
+                            val baselineY = center.y - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
+                            drawContext.canvas.nativeCanvas.drawText(
+                                cluster.items.size.toString(),
+                                center.x,
+                                baselineY,
+                                badgeTextPaint
+                            )
+                        }
+                        hitTargets += MarkerHitTarget(
+                            x = center.x,
+                            y = center.y,
+                            radiusPx = hitRadius,
+                            priority = 3,
+                            onHit = {
+                                latestOnCameraChange(cluster.lat, cluster.lng, (effZoom + 2.2f).coerceAtMost(16.0f))
+                            }
+                        )
+                    }
+                }
+
+                // F. Meets / Spots Pins (exact-centered dot at coordinate + upright pill right above it)
+                if (showMeets) {
+                    meets.forEach { meet ->
+                        val pos = latLngToScreen(meet.latitude, meet.longitude)
+                        if (!isPointNearViewport(pos, widthPxF, heightPxF, cullMarginPx)) return@forEach
+                        rotate(degrees = counterRotateDeg, pivot = pos) {
+                            // Anchor dot right on exact coordinate
+                            drawCircle(color = NitroCyan.copy(alpha = 0.28f), radius = 10f * densityPx, center = pos)
+                            drawCircle(color = NitroCyan, radius = 5.5f * densityPx, center = pos)
+                            drawCircle(color = AsphaltBlack, radius = 2.5f * densityPx, center = pos)
+
+                            // Clean upright pill directly above anchor dot
+                            val label = meet.spotName.take(13)
+                            val textW = labelPaint.measureText(label)
+                            val pillW = (textW + 18f * densityPx).coerceAtLeast(48f * densityPx)
+                            val pillH = 21f * densityPx
+                            val pillCenterY = pos.y - 20f * densityPx
+                            val tl = Offset(pos.x - pillW / 2f, pillCenterY - pillH / 2f)
+                            drawRoundRect(
+                                color = AsphaltBlack.copy(alpha = 0.92f),
+                                topLeft = tl,
+                                size = Size(pillW, pillH),
+                                cornerRadius = CornerRadius(10f * densityPx, 10f * densityPx)
+                            )
+                            drawRoundRect(
                                 color = NitroCyan,
-                                fontWeight = FontWeight.Bold
+                                topLeft = tl,
+                                size = Size(pillW, pillH),
+                                cornerRadius = CornerRadius(10f * densityPx, 10f * densityPx),
+                                style = Stroke(width = 1.5f * densityPx)
                             )
+                            labelPaint.color = NitroCyan.toArgb()
+                            val baselineY = pillCenterY - (labelPaint.descent() + labelPaint.ascent()) / 2f
+                            drawContext.canvas.nativeCanvas.drawText(label, pos.x, baselineY, labelPaint)
                         }
+                        hitTargets += MarkerHitTarget(
+                            x = pos.x,
+                            y = pos.y,
+                            radiusPx = hitRadius * 1.15f,
+                            priority = 4,
+                            onHit = { onMeetClick(meet) }
+                        )
                     }
                 }
-            }
-        }
 
-        // 6. Friends' Live Car Pins (privacy-scoped)
-        locations.filter { it.userId != currentUserId && it.sharingActive }.forEach { driver ->
-            val pos = latLngToScreen(driver.latitude, driver.longitude)
-            if (pos.x in -120f..(widthPxF + 120f) && pos.y in -120f..(heightPxF + 120f)) {
-                val carColor = parseHexColor(driver.carColorHex, NitroCyan)
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .offset { IntOffset(pos.x.roundToInt() - 48, pos.y.roundToInt() - 36) }
-                        .clickable { onDriverClick(driver) }
-                ) {
-                    Surface(
-                        color = AsphaltBlack.copy(alpha = 0.92f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.border(1.5.dp, carColor, RoundedCornerShape(10.dp))
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
-                        ) {
-                            Icon(
-                                Icons.Filled.DirectionsCar,
-                                contentDescription = driver.displayName,
-                                tint = carColor,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = driver.displayName.take(10),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                // G. Friends' Live Car Pins (60 FPS smoothly interpolated positions, exact-centered!)
+                locations.forEach { driver ->
+                    if (driver.userId == currentUserId || !driver.sharingActive) return@forEach
+                    val smoothCoord = smoothFriendCoords[driver.userId] ?: (driver.latitude to driver.longitude)
+                    val pos = latLngToScreen(smoothCoord.first, smoothCoord.second)
+                    if (!isPointNearViewport(pos, widthPxF, heightPxF, cullMarginPx)) return@forEach
+                    val carColor = parseHexColor(driver.carColorHex, NitroCyan)
+
+                    // Exact-centered directional car chevron or dot
+                    rotate(degrees = driver.heading.toFloat(), pivot = pos) {
+                        drawCircle(color = carColor.copy(alpha = 0.26f), radius = 13f * densityPx, center = pos)
+                        drawNavigationChevron(center = pos, radius = 9.5f * densityPx, fill = carColor, stroke = AsphaltBlack)
                     }
-                    Spacer(Modifier.padding(top = 2.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(carColor)
-                            .border(2.dp, AsphaltBlack, CircleShape)
+
+                    // Upright name + speed tag above friend's exact position
+                    rotate(degrees = counterRotateDeg, pivot = pos) {
+                        val tag = if (driver.speedKmh >= 5) {
+                            "${driver.displayName.take(9)} ${driver.speedKmh}"
+                        } else {
+                            driver.displayName.take(11)
+                        }
+                        val textW = labelPaint.measureText(tag)
+                        val pillW = (textW + 14f * densityPx).coerceAtLeast(44f * densityPx)
+                        val pillH = 19f * densityPx
+                        val pillCenterY = pos.y - 21f * densityPx
+                        val tl = Offset(pos.x - pillW / 2f, pillCenterY - pillH / 2f)
+                        drawRoundRect(
+                            color = AsphaltBlack.copy(alpha = 0.92f),
+                            topLeft = tl,
+                            size = Size(pillW, pillH),
+                            cornerRadius = CornerRadius(9f * densityPx, 9f * densityPx)
+                        )
+                        drawRoundRect(
+                            color = carColor,
+                            topLeft = tl,
+                            size = Size(pillW, pillH),
+                            cornerRadius = CornerRadius(9f * densityPx, 9f * densityPx),
+                            style = Stroke(width = 1.4f * densityPx)
+                        )
+                        labelPaint.color = Color.White.toArgb()
+                        val baselineY = pillCenterY - (labelPaint.descent() + labelPaint.ascent()) / 2f
+                        drawContext.canvas.nativeCanvas.drawText(tag, pos.x, baselineY, labelPaint)
+                    }
+                    hitTargets += MarkerHitTarget(
+                        x = pos.x,
+                        y = pos.y,
+                        radiusPx = hitRadius * 1.15f,
+                        priority = 5,
+                        onHit = { onDriverClick(driver) }
                     )
                 }
+
+                // H. Long-Press Destination Pin (exact-centered!)
+                destinationPin?.let { pin ->
+                    val destPos = latLngToScreen(pin.lat, pin.lng)
+                    if (isPointNearViewport(destPos, widthPxF, heightPxF, cullMarginPx)) {
+                        drawDestinationMarker(destPos, densityPx)
+                    }
+                }
+
+                // I. My Live GPS Beacon / Waze Navigation Arrow (EXACTLY centered at smoothMyLat/Lng!)
+                val myPos = latLngToScreen(smoothMyLat, smoothMyLng)
+                if (isPointNearViewport(myPos, widthPxF, heightPxF, cullMarginPx)) {
+                    drawCircle(color = AcidLime.copy(alpha = 0.22f), radius = 22f * densityPx, center = myPos)
+                    if (isDriveMode || mySpeedMps >= 1.5) {
+                        rotate(degrees = smoothHeading.toFloat(), pivot = myPos) {
+                            drawNavigationChevron(
+                                center = myPos,
+                                radius = 14.5f * densityPx,
+                                fill = AcidLime,
+                                stroke = AsphaltBlack
+                            )
+                        }
+                    } else {
+                        drawCircle(color = AsphaltBlack, radius = 10f * densityPx, center = myPos)
+                        drawCircle(color = AcidLime, radius = 7.5f * densityPx, center = myPos)
+                        drawCircle(color = Color.White, radius = 2.5f * densityPx, center = myPos)
+                    }
+                }
             }
         }
 
-        // 7. My Live GPS Beacon
-        val myPos = latLngToScreen(myLat, myLng)
-        if (myPos.x in -40f..(widthPxF + 40f) && myPos.y in -40f..(heightPxF + 40f)) {
+        // Subtle Waze-style dark night horizon fade at the top edge in 3D Drive Mode
+        if (isDriveMode || tiltDeg > 1f) {
             Box(
-                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .offset { IntOffset(myPos.x.roundToInt() - 18, myPos.y.roundToInt() - 18) }
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(AcidLime.copy(alpha = 0.24f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(14.dp)
-                        .clip(CircleShape)
-                        .background(AcidLime)
-                        .border(2.5.dp, AsphaltBlack, CircleShape)
-                )
-            }
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                AsphaltBlack.copy(alpha = 0.88f),
+                                AsphaltBlack.copy(alpha = 0.35f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
         }
 
-        // 8. Compact OpenStreetMap Attribution
+        // Compact Attribution Pill (non-rotated)
         Surface(
-            color = AsphaltBlack.copy(alpha = 0.65f),
+            color = AsphaltBlack.copy(alpha = 0.68f),
             shape = RoundedCornerShape(8.dp),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 4.dp)
         ) {
             Text(
-                text = "© OpenStreetMap • KTVIS",
-                fontSize = 10.sp,
+                text = "© OpenStreetMap • KTVIS • OSRM",
+                fontSize = 9.5.sp,
                 color = TextSecondary,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
+    }
+}
+
+private fun isPointNearViewport(pt: Offset, width: Float, height: Float, margin: Float): Boolean =
+    pt.x in -margin..(width + margin) && pt.y in -margin..(height + margin)
+
+private fun DrawScope.drawNavigationChevron(
+    center: Offset,
+    radius: Float,
+    fill: Color,
+    stroke: Color
+) {
+    val path = Path().apply {
+        moveTo(center.x, center.y - radius)
+        lineTo(center.x + radius * 0.78f, center.y + radius * 0.82f)
+        lineTo(center.x, center.y + radius * 0.36f)
+        lineTo(center.x - radius * 0.78f, center.y + radius * 0.82f)
+        close()
+    }
+    drawPath(path = path, color = fill)
+    drawPath(path = path, color = stroke, style = Stroke(width = radius * 0.2f, join = StrokeJoin.Round))
+}
+
+private fun DrawScope.drawDestinationMarker(center: Offset, densityPx: Float) {
+    drawCircle(color = RadarCrimson.copy(alpha = 0.25f), radius = 20f * densityPx, center = center)
+    drawCircle(color = AsphaltBlack, radius = 12f * densityPx, center = center)
+    drawCircle(color = RadarCrimson, radius = 9.5f * densityPx, center = center)
+    drawCircle(color = Color.White, radius = 4f * densityPx, center = center)
+}
+
+private fun DrawScope.drawSectorDirectionArrows(
+    screenPts: List<Offset>,
+    bidirectional: Boolean,
+    color: Color,
+    densityPx: Float
+) {
+    if (screenPts.size < 2) return
+    val arrowSize = 6.5f * densityPx
+    val minSpacing = 62f * densityPx
+    var accum = minSpacing * 0.55f
+
+    for (i in 0 until screenPts.lastIndex) {
+        val a = screenPts[i]
+        val b = screenPts[i + 1]
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val segLen = hypot(dx, dy)
+        if (segLen < 1f) continue
+
+        var distAlong = accum
+        while (distAlong < segLen) {
+            val t = distAlong / segLen
+            val px = a.x + dx * t
+            val py = a.y + dy * t
+            val angleRad = atan2(dy, dx)
+
+            drawArrowChevron(px, py, angleRad, arrowSize, color, densityPx)
+            if (bidirectional) {
+                drawArrowChevron(px, py, angleRad + PI.toFloat(), arrowSize * 0.88f, NitroCyan, densityPx)
+            }
+            distAlong += minSpacing
+        }
+        accum = (distAlong - segLen).coerceAtLeast(0f)
+    }
+}
+
+private fun DrawScope.drawArrowChevron(
+    x: Float,
+    y: Float,
+    angleRad: Float,
+    size: Float,
+    color: Color,
+    densityPx: Float
+) {
+    val backAngle1 = angleRad + Math.toRadians(145.0).toFloat()
+    val backAngle2 = angleRad - Math.toRadians(145.0).toFloat()
+    val p1 = Offset(x + cos(backAngle1) * size, y + sin(backAngle1) * size)
+    val p2 = Offset(x + cos(backAngle2) * size, y + sin(backAngle2) * size)
+    val tip = Offset(x, y)
+    val path = Path().apply {
+        moveTo(p1.x, p1.y)
+        lineTo(tip.x, tip.y)
+        lineTo(p2.x, p2.y)
+    }
+    drawPath(
+        path = path,
+        color = AsphaltBlack,
+        style = Stroke(width = 3.8f * densityPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+    drawPath(
+        path = path,
+        color = color,
+        style = Stroke(width = 2.1f * densityPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+}
+
+private fun buildAlertClusters(
+    alerts: List<RoadAlert>,
+    widthPxF: Float,
+    heightPxF: Float,
+    marginPx: Float,
+    cellPx: Float,
+    enableCluster: Boolean,
+    project: (Double, Double) -> Offset
+): List<AlertCluster> {
+    if (alerts.isEmpty()) return emptyList()
+    if (!enableCluster) {
+        val result = ArrayList<AlertCluster>()
+        for (a in alerts) {
+            val pt = project(a.latitude, a.longitude)
+            if (isPointNearViewport(pt, widthPxF, heightPxF, marginPx)) {
+                result += AlertCluster(pt.x, pt.y, a.latitude, a.longitude, listOf(a))
+            }
+        }
+        return result
+    }
+    val buckets = HashMap<Long, MutableList<Pair<RoadAlert, Offset>>>()
+    for (a in alerts) {
+        val pt = project(a.latitude, a.longitude)
+        if (!isPointNearViewport(pt, widthPxF, heightPxF, marginPx)) continue
+        val gx = floor(pt.x / cellPx).toLong()
+        val gy = floor(pt.y / cellPx).toLong()
+        val key = (gx shl 32) xor (gy and 0xFFFFFFFFL)
+        buckets.getOrPut(key) { ArrayList(4) }.add(a to pt)
+    }
+    return buckets.values.map { list ->
+        var sx = 0f
+        var sy = 0f
+        var sLat = 0.0
+        var sLng = 0.0
+        for ((item, pt) in list) {
+            sx += pt.x
+            sy += pt.y
+            sLat += item.latitude
+            sLng += item.longitude
+        }
+        val n = list.size
+        AlertCluster(
+            x = sx / n,
+            y = sy / n,
+            lat = sLat / n,
+            lng = sLng / n,
+            items = list.map { it.first }
+        )
+    }
+}
+
+private fun buildPoiClusters(
+    pois: List<AutomotivePoi>,
+    widthPxF: Float,
+    heightPxF: Float,
+    marginPx: Float,
+    cellPx: Float,
+    enableCluster: Boolean,
+    project: (Double, Double) -> Offset
+): List<PoiCluster> {
+    if (pois.isEmpty()) return emptyList()
+    if (!enableCluster) {
+        val result = ArrayList<PoiCluster>()
+        for (p in pois) {
+            val pt = project(p.latitude, p.longitude)
+            if (isPointNearViewport(pt, widthPxF, heightPxF, marginPx)) {
+                result += PoiCluster(pt.x, pt.y, p.latitude, p.longitude, listOf(p))
+            }
+        }
+        return result
+    }
+    val buckets = HashMap<Long, MutableList<Pair<AutomotivePoi, Offset>>>()
+    for (p in pois) {
+        val pt = project(p.latitude, p.longitude)
+        if (!isPointNearViewport(pt, widthPxF, heightPxF, marginPx)) continue
+        val gx = floor(pt.x / cellPx).toLong()
+        val gy = floor(pt.y / cellPx).toLong()
+        val key = (gx shl 32) xor (gy and 0xFFFFFFFFL)
+        buckets.getOrPut(key) { ArrayList(4) }.add(p to pt)
+    }
+    return buckets.values.map { list ->
+        var sx = 0f
+        var sy = 0f
+        var sLat = 0.0
+        var sLng = 0.0
+        for ((item, pt) in list) {
+            sx += pt.x
+            sy += pt.y
+            sLat += item.latitude
+            sLng += item.longitude
+        }
+        val n = list.size
+        PoiCluster(
+            x = sx / n,
+            y = sy / n,
+            lat = sLat / n,
+            lng = sLng / n,
+            items = list.map { it.first }
+        )
     }
 }
 
@@ -567,12 +1382,12 @@ fun OsmLocationPickerMap(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Centered NitroCyan Meet Pin Crosshair
+        // Centered NitroCyan Meet Pin Crosshair (exact tip on center)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .align(Alignment.Center)
-                .offset(y = (-18).dp)
+                .offset(y = (-22).dp)
         ) {
             Surface(
                 color = NitroCyan,
@@ -609,12 +1424,41 @@ fun alertAccentColor(type: AlertType): Color = when (type) {
     AlertType.CHECKPOINT -> Color(0xFFD500F9)
 }
 
+fun alertGlyph(type: AlertType): String = when (type) {
+    AlertType.SPEED_CAMERA -> "R"
+    AlertType.POLICE -> "P"
+    AlertType.TRAFFIC_LIGHT -> "Š"
+    AlertType.HAZARD -> "!"
+    AlertType.CHECKPOINT -> "K"
+}
+
 fun alertIcon(type: AlertType): ImageVector = when (type) {
     AlertType.SPEED_CAMERA -> Icons.Filled.CameraAlt
     AlertType.POLICE -> Icons.Filled.LocalPolice
     AlertType.TRAFFIC_LIGHT -> Icons.Filled.Traffic
     AlertType.HAZARD -> Icons.Filled.Warning
     AlertType.CHECKPOINT -> Icons.Filled.Security
+}
+
+fun poiAccentColor(type: AutomotivePoiType): Color = when (type) {
+    AutomotivePoiType.CAR_WASH_SELF -> Color(0xFF29B6F6)
+    AutomotivePoiType.CAR_WASH_AUTO -> Color(0xFF7C4DFF)
+    AutomotivePoiType.FUEL -> Color(0xFF00E676)
+    AutomotivePoiType.PARKING_REST -> Color(0xFF90A4AE)
+}
+
+fun poiGlyph(type: AutomotivePoiType): String = when (type) {
+    AutomotivePoiType.CAR_WASH_SELF -> "S"
+    AutomotivePoiType.CAR_WASH_AUTO -> "A"
+    AutomotivePoiType.FUEL -> "D"
+    AutomotivePoiType.PARKING_REST -> "P"
+}
+
+fun poiIcon(type: AutomotivePoiType): ImageVector = when (type) {
+    AutomotivePoiType.CAR_WASH_SELF -> Icons.Filled.LocalCarWash
+    AutomotivePoiType.CAR_WASH_AUTO -> Icons.Filled.LocalCarWash
+    AutomotivePoiType.FUEL -> Icons.Filled.LocalGasStation
+    AutomotivePoiType.PARKING_REST -> Icons.Filled.LocalParking
 }
 
 fun parseHexColor(hex: String, fallback: Color): Color {
