@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,7 +46,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Garage
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,6 +72,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -213,6 +219,55 @@ fun GarageScreen(
                         }
 
                         Spacer(Modifier.height(10.dp))
+                        // Home & Garage locations summary + quick setup button
+                        Surface(
+                            color = CarbonElevated,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, ChromeOutline, RoundedCornerShape(14.dp))
+                                .clickable { onOpenProfileEditor() }
+                                .testTag("garage_home_location_card")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.Home, contentDescription = null, tint = NitroCyan, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = if (profile?.homeLat != null) {
+                                                "Namai: ${profile!!.homeAddress.ifBlank { "Nustatyta" }}"
+                                            } else {
+                                                "Namų lokacija nenustatyta (paspausk nustatyti)"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (profile?.homeLat != null) TextPrimary else TextSecondary
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.Garage, contentDescription = null, tint = AcidLime, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = if (profile?.garageLat != null) {
+                                                "Garažas: ${profile!!.garageAddress.ifBlank { "Nustatyta" }}"
+                                            } else {
+                                                "Garažo lokacija nenustatyta (paspausk nustatyti)"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (profile?.garageLat != null) TextPrimary else TextSecondary
+                                        )
+                                    }
+                                }
+                                Icon(Icons.Filled.Edit, contentDescription = "Nustatyti lokacijas", tint = AcidLime, modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
                         Surface(
                             color = SectorSafeGreen.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(12.dp),
@@ -225,7 +280,7 @@ fun GarageScreen(
                                 Icon(Icons.Filled.Speed, contentDescription = null, tint = SectorSafeGreen, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "Android Auto paruošta • Prijunk prie automobilio ekrano",
+                                    text = "Android Auto Navigacija paruošta • Prijunk prie automobilio ekrano",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = SectorSafeGreen
                                 )
@@ -755,11 +810,27 @@ fun ProfileEditorScreen(
     BackHandler { onBack() }
 
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val profile by viewModel.myProfile.collectAsStateWithLifecycle()
+    val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+
     var nameVal by remember(profile) { mutableStateOf(profile?.displayName ?: "") }
     var handleVal by remember(profile) { mutableStateOf(profile?.handle ?: "") }
     var bioVal by remember(profile) { mutableStateOf(profile?.bio ?: "") }
     var avatarBase64Input by remember(profile) { mutableStateOf(profile?.avatarBase64) }
+
+    var homeLatVal by remember(profile) { mutableStateOf(profile?.homeLat) }
+    var homeLngVal by remember(profile) { mutableStateOf(profile?.homeLng) }
+    var homeAddressVal by remember(profile) { mutableStateOf(profile?.homeAddress ?: "") }
+    var homeSuggestions by remember { mutableStateOf<List<com.example.data.AddressSearchResult>>(emptyList()) }
+
+    var garageLatVal by remember(profile) { mutableStateOf(profile?.garageLat) }
+    var garageLngVal by remember(profile) { mutableStateOf(profile?.garageLng) }
+    var garageAddressVal by remember(profile) { mutableStateOf(profile?.garageAddress ?: "") }
+    var garageSuggestions by remember { mutableStateOf<List<com.example.data.AddressSearchResult>>(emptyList()) }
+
+    // Map picker target: "HOME", "GARAGE", or null
+    var mapPickerTarget by remember { mutableStateOf<String?>(null) }
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -849,10 +920,256 @@ fun ProfileEditorScreen(
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            // --- Home & Garage Locations Card (shown to friends when at Home or in Garage) ---
+            Surface(
+                color = CarbonSurface,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, ChromeOutline, RoundedCornerShape(18.dp))
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Text(
+                        text = "Namų ir Garažo lokacijos",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = AcidLime,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = "Nustačius šias vietas, draugams automatiškai rodys, kai būsi „Namuose“ arba „Garaže“ (135 m spinduliu).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+
+                    // 1. Home Location Picker
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Home, contentDescription = null, tint = NitroCyan, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (homeLatVal != null) "Namų lokacija (Nustatyta ✓)" else "Namų lokacija",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (homeLatVal != null) NitroCyan else TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    OutlinedTextField(
+                        value = homeAddressVal,
+                        onValueChange = { q ->
+                            homeAddressVal = q.take(100)
+                            scope.launch {
+                                homeSuggestions = if (q.trim().length >= 2) {
+                                    com.example.data.OsrmRoutingClient.searchAddressLithuania(q)
+                                } else emptyList()
+                            }
+                        },
+                        label = { Text("Namų adresas (pvz., Ozo g. 18, Vilnius)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_home_address_input")
+                    )
+                    if (homeSuggestions.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            homeSuggestions.take(3).forEach { s ->
+                                Surface(
+                                    color = CarbonElevated,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            homeLatVal = s.lat
+                                            homeLngVal = s.lng
+                                            homeAddressVal = listOfNotNull(
+                                                s.shortTitle.takeIf { it.isNotBlank() },
+                                                s.subtitle.takeIf { it.isNotBlank() }
+                                            ).joinToString(", ").take(90)
+                                            homeSuggestions = emptyList()
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Place, contentDescription = null, tint = NitroCyan, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("${s.shortTitle} (${s.subtitle})", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                val curLat = telemetry.latitude
+                                val curLng = telemetry.longitude
+                                homeLatVal = curLat
+                                homeLngVal = curLng
+                                homeSuggestions = emptyList()
+                                scope.launch {
+                                    homeAddressVal = com.example.data.OsrmRoutingClient.reverseGeocodeShort(curLat, curLng)
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("set_home_current_gps_button")
+                        ) {
+                            Icon(Icons.Filled.MyLocation, contentDescription = null, tint = NitroCyan, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("GPS vieta", color = NitroCyan)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                homeSuggestions = emptyList()
+                                mapPickerTarget = "HOME"
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("set_home_on_map_button")
+                        ) {
+                            Icon(Icons.Filled.Place, contentDescription = null, tint = NitroCyan, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Žemėlapyje", color = NitroCyan)
+                        }
+                        if (homeLatVal != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    homeLatVal = null
+                                    homeLngVal = null
+                                    homeAddressVal = ""
+                                    homeSuggestions = emptyList()
+                                }
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Išvalyti namus", tint = RadarCrimson, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+
+                    // 2. Garage Location Picker
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Garage, contentDescription = null, tint = AcidLime, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (garageLatVal != null) "Garažo lokacija (Nustatyta ✓)" else "Garažo lokacija",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (garageLatVal != null) AcidLime else TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    OutlinedTextField(
+                        value = garageAddressVal,
+                        onValueChange = { q ->
+                            garageAddressVal = q.take(100)
+                            scope.launch {
+                                garageSuggestions = if (q.trim().length >= 2) {
+                                    com.example.data.OsrmRoutingClient.searchAddressLithuania(q)
+                                } else emptyList()
+                            }
+                        },
+                        label = { Text("Garažo adresas (pvz., Savanorių pr. 178)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_garage_address_input")
+                    )
+                    if (garageSuggestions.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            garageSuggestions.take(3).forEach { s ->
+                                Surface(
+                                    color = CarbonElevated,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            garageLatVal = s.lat
+                                            garageLngVal = s.lng
+                                            garageAddressVal = listOfNotNull(
+                                                s.shortTitle.takeIf { it.isNotBlank() },
+                                                s.subtitle.takeIf { it.isNotBlank() }
+                                            ).joinToString(", ").take(90)
+                                            garageSuggestions = emptyList()
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Place, contentDescription = null, tint = AcidLime, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("${s.shortTitle} (${s.subtitle})", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                val curLat = telemetry.latitude
+                                val curLng = telemetry.longitude
+                                garageLatVal = curLat
+                                garageLngVal = curLng
+                                garageSuggestions = emptyList()
+                                scope.launch {
+                                    garageAddressVal = com.example.data.OsrmRoutingClient.reverseGeocodeShort(curLat, curLng)
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("set_garage_current_gps_button")
+                        ) {
+                            Icon(Icons.Filled.MyLocation, contentDescription = null, tint = AcidLime, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("GPS vieta", color = AcidLime)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                garageSuggestions = emptyList()
+                                mapPickerTarget = "GARAGE"
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("set_garage_on_map_button")
+                        ) {
+                            Icon(Icons.Filled.Place, contentDescription = null, tint = AcidLime, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Žemėlapyje", color = AcidLime)
+                        }
+                        if (garageLatVal != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    garageLatVal = null
+                                    garageLngVal = null
+                                    garageAddressVal = ""
+                                    garageSuggestions = emptyList()
+                                }
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Išvalyti garažą", tint = RadarCrimson, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = {
-                    viewModel.updateProfile(nameVal, handleVal, bioVal, avatarBase64Input)
+                    viewModel.updateProfile(
+                        displayName = nameVal,
+                        handle = handleVal,
+                        bio = bioVal,
+                        avatarBase64 = avatarBase64Input,
+                        homeLat = homeLatVal,
+                        homeLng = homeLngVal,
+                        homeAddress = homeAddressVal,
+                        garageLat = garageLatVal,
+                        garageLng = garageLngVal,
+                        garageAddress = garageAddressVal
+                    )
                     onBack()
                 },
                 enabled = nameVal.isNotBlank(),
@@ -865,6 +1182,110 @@ fun ProfileEditorScreen(
                 Text("Išsaugoti profilį", fontWeight = FontWeight.Bold)
             }
         }
+    }
+
+    // Interactive OpenStreetMap Dialog for picking Home or Garage location on the map
+    mapPickerTarget?.let { target ->
+        val isPickingHome = target == "HOME"
+        val initialLat = if (isPickingHome) {
+            homeLatVal ?: telemetry.latitude
+        } else {
+            garageLatVal ?: telemetry.latitude
+        }
+        val initialLng = if (isPickingHome) {
+            homeLngVal ?: telemetry.longitude
+        } else {
+            garageLngVal ?: telemetry.longitude
+        }
+
+        var pickerLat by remember(target) { mutableStateOf(initialLat) }
+        var pickerLng by remember(target) { mutableStateOf(initialLng) }
+        var pickerZoom by remember(target) { mutableStateOf(16.0f) }
+
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { mapPickerTarget = null },
+            containerColor = CarbonSurface,
+            title = {
+                Text(
+                    text = if (isPickingHome) "Pasirink namų vietą žemėlapyje" else "Pasirink garažo vietą žemėlapyje",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Pastumk žemėlapį taip, kad žymeklis viduryje rodytų tikslią vietą.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(270.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .border(
+                                1.5.dp,
+                                if (isPickingHome) NitroCyan else AcidLime,
+                                RoundedCornerShape(16.dp)
+                            )
+                    ) {
+                        com.example.ui.map.OsmLocationPickerMap(
+                            centerLat = pickerLat,
+                            centerLng = pickerLng,
+                            zoom = pickerZoom,
+                            myLat = telemetry.latitude,
+                            myLng = telemetry.longitude,
+                            onCameraChange = { lat, lng, zoom ->
+                                pickerLat = lat
+                                pickerLng = lng
+                                pickerZoom = zoom
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Text(
+                        text = String.format(java.util.Locale.US, "Koordinatės: %.5f, %.5f", pickerLat, pickerLng),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isPickingHome) NitroCyan else AcidLime
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val chosenLat = pickerLat
+                        val chosenLng = pickerLng
+                        if (isPickingHome) {
+                            homeLatVal = chosenLat
+                            homeLngVal = chosenLng
+                            scope.launch {
+                                homeAddressVal = com.example.data.OsrmRoutingClient.reverseGeocodeShort(chosenLat, chosenLng)
+                            }
+                        } else {
+                            garageLatVal = chosenLat
+                            garageLngVal = chosenLng
+                            scope.launch {
+                                garageAddressVal = com.example.data.OsrmRoutingClient.reverseGeocodeShort(chosenLat, chosenLng)
+                            }
+                        }
+                        mapPickerTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isPickingHome) NitroCyan else AcidLime,
+                        contentColor = AsphaltBlack
+                    ),
+                    modifier = Modifier.testTag("confirm_profile_map_location_button")
+                ) {
+                    Text("Patvirtinti vietą", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { mapPickerTarget = null }) {
+                    Text("Atšaukti", color = TextSecondary)
+                }
+            }
+        )
     }
 }
 

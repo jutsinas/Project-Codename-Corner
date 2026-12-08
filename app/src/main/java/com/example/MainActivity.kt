@@ -122,6 +122,7 @@ private sealed interface TrasaSubScreen {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.data.SelfHostedServerConfig.init(this)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -215,6 +216,16 @@ private fun AuthenticatedTrasaShell(
         hasLocationPermission =
             grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
                 grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+    }
+
+    val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+
+    LaunchedEffect(hasLocationPermission, telemetry.sharingActive, context) {
+        if (hasLocationPermission && telemetry.sharingActive) {
+            com.example.telemetry.TrasaLocationForegroundService.startIfPermitted(context)
+        } else {
+            com.example.telemetry.TrasaLocationForegroundService.stop(context)
+        }
     }
 
     val tracker = remember(context) { LocationTracker(context) }

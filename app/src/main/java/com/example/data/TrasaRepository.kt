@@ -308,7 +308,13 @@ class TrasaRepository(
         displayName: String,
         handle: String,
         bio: String,
-        avatarBase64: String?
+        avatarBase64: String?,
+        homeLat: Double? = null,
+        homeLng: Double? = null,
+        homeAddress: String = "",
+        garageLat: Double? = null,
+        garageLng: Double? = null,
+        garageAddress: String = ""
     ): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val path = "users/$uid"
@@ -317,10 +323,16 @@ class TrasaRepository(
             require(cleanName.isNotEmpty()) { "Vardas negali būti tuščias" }
             val rawHandle = handle.trim().removePrefix("@").take(22)
             val cleanHandle = "@${rawHandle.ifBlank { "vairuotojas" }}"
-            val updates = mutableMapOf<String, Any>(
+            val updates = mutableMapOf<String, Any?>(
                 "displayName" to cleanName,
                 "handle" to cleanHandle,
                 "bio" to bio.trim().take(160),
+                "homeLat" to homeLat?.coerceIn(-90.0, 90.0),
+                "homeLng" to homeLng?.coerceIn(-180.0, 180.0),
+                "homeAddress" to homeAddress.trim().take(100),
+                "garageLat" to garageLat?.coerceIn(-90.0, 90.0),
+                "garageLng" to garageLng?.coerceIn(-180.0, 180.0),
+                "garageAddress" to garageAddress.trim().take(100),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             val safeAvatar = avatarBase64?.takeIf { it.length <= 150_000 }
@@ -333,6 +345,31 @@ class TrasaRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun ensureMeetCheckIn(
+        meetId: String,
+        existingCheckedInUids: List<String>,
+        uid: String
+    ): Result<Unit> {
+        if (meetId.isBlank() || uid.isBlank() || uid in existingCheckedInUids) {
+            return Result.success(Unit)
+        }
+        val path = "meets/$meetId"
+        return try {
+            val updated = (existingCheckedInUids + uid).distinct().take(300)
+            db.collection("meets").document(meetId).update(
+                mapOf(
+                    "checkedInUids" to updated,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }
@@ -824,6 +861,40 @@ class TrasaRepository(
         }
     }
 
+    suspend fun ensureMeetCheckIn(meet: CarMeet, shouldBeCheckedIn: Boolean = true): Result<Boolean> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        val alreadyCheckedIn = uid in meet.checkedInUids
+        if (alreadyCheckedIn == shouldBeCheckedIn) {
+            return Result.success(shouldBeCheckedIn)
+        }
+        val path = "meets/${meet.id}"
+        return try {
+            val updatedCheckedIn = if (shouldBeCheckedIn) {
+                (meet.checkedInUids + uid).distinct().take(300)
+            } else {
+                meet.checkedInUids - uid
+            }
+            val updatedAttendees = if (shouldBeCheckedIn) {
+                (meet.attendeeUids + uid).distinct().take(300)
+            } else {
+                meet.attendeeUids
+            }
+            db.collection("meets").document(meet.id).update(
+                mapOf(
+                    "attendeeUids" to updatedAttendees,
+                    "checkedInUids" to updatedCheckedIn,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(shouldBeCheckedIn)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteMeet(meetId: String): Result<Unit> {
         try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         val path = "meets/$meetId"
@@ -915,6 +986,9 @@ class TrasaRepository(
         caption: String,
         carId: String,
         carLabel: String,
+        taggedDriverUids: List<String>,
+        taggedDriverLabels: List<String>,
+        taggedCarLabels: List<String>,
         visibility: PostVisibility,
         acceptedFriendUids: List<String>,
         profile: UserProfile?
@@ -926,9 +1000,25 @@ class TrasaRepository(
         val docRef = db.collection("posts").document()
         val path = docRef.path
         return try {
+            val cleanTaggedUids = taggedDriverUids
+                .map { it.trim().take(128) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(20)
+            val cleanTaggedDriverLabels = taggedDriverLabels
+                .map { it.trim().take(120) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(20)
+            val cleanTaggedCarLabels = taggedCarLabels
+                .map { it.trim().take(80) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(20)
+
             val viewers = when (visibility) {
-                PostVisibility.PUBLIC -> listOf(uid)
-                PostVisibility.FRIENDS -> (listOf(uid) + acceptedFriendUids).distinct().take(200)
+                PostVisibility.PUBLIC -> (listOf(uid) + cleanTaggedUids).distinct().take(200)
+                PostVisibility.FRIENDS -> (listOf(uid) + acceptedFriendUids + cleanTaggedUids).distinct().take(200)
             }
             val payload = mutableMapOf<String, Any>(
                 "authorUid" to uid,
@@ -938,6 +1028,9 @@ class TrasaRepository(
                 "caption" to caption.trim().take(300),
                 "carId" to carId.trim().take(128),
                 "carLabel" to carLabel.trim().take(80),
+                "taggedDriverUids" to cleanTaggedUids,
+                "taggedDriverLabels" to cleanTaggedDriverLabels,
+                "taggedCarLabels" to cleanTaggedCarLabels,
                 "visibility" to visibility.name,
                 "allowedViewerUids" to viewers,
                 "likedUids" to emptyList<String>(),
@@ -1139,7 +1232,8 @@ class TrasaRepository(
     suspend fun setKtvisSpeedOverride(
         rawSectorId: String,
         sectorName: String,
-        speedLimitKmh: Int
+        speedLimitKmh: Int,
+        hidden: Boolean = false
     ): Result<Unit> {
         val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
         if (!isCurrentUserAdmin()) {
@@ -1151,7 +1245,9 @@ class TrasaRepository(
             val payload = mapOf(
                 "sectorId" to safeId,
                 "sectorName" to sectorName.trim().ifBlank { safeId }.take(100),
-                "speedLimitKmh" to speedLimitKmh.coerceIn(20, 150),
+                "speedLimitKmh" to speedLimitKmh.coerceIn(10, 150),
+                "hidden" to hidden,
+                "overrideType" to "SECTOR",
                 "updatedByUid" to uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -1161,6 +1257,103 @@ class TrasaRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setKtvisRadarHidden(
+        rawRadarId: String,
+        radarName: String,
+        hidden: Boolean = true
+    ): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (!isCurrentUserAdmin()) {
+            return Result.failure(IllegalAccessException("Tik administratorius gali trinti KTVIS radarus."))
+        }
+        val safeId = sanitizeFirestoreId(rawRadarId)
+        val path = "ktvisOverrides/$safeId"
+        return try {
+            if (!hidden) {
+                db.collection("ktvisOverrides").document(safeId).delete().await()
+            } else {
+                val payload = mapOf(
+                    "sectorId" to safeId,
+                    "sectorName" to radarName.trim().ifBlank { safeId }.take(100),
+                    "speedLimitKmh" to 70,
+                    "hidden" to true,
+                    "overrideType" to "RADAR_HIDE",
+                    "updatedByUid" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                db.collection("ktvisOverrides").document(safeId).set(payload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveAdminRoadSpeedLimit(
+        rawRoadId: String?,
+        roadName: String,
+        latitude: Double,
+        longitude: Double,
+        radiusMeters: Int,
+        speedLimitKmh: Int
+    ): Result<Unit> {
+        val uid = try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (!isCurrentUserAdmin()) {
+            return Result.failure(IllegalAccessException("Tik administratorius gali keisti kelio greičio limitus."))
+        }
+        val safeId = sanitizeFirestoreId(
+            rawRoadId?.takeIf { it.isNotBlank() } ?: "road_limit_${System.currentTimeMillis()}"
+        )
+        val path = "ktvisOverrides/$safeId"
+        return try {
+            val payload = mapOf(
+                "sectorId" to safeId,
+                "sectorName" to roadName.trim().ifBlank { "Kelio atkarpa" }.take(100),
+                "speedLimitKmh" to speedLimitKmh.coerceIn(10, 150),
+                "hidden" to false,
+                "overrideType" to "ROAD_LIMIT",
+                "latitude" to latitude.coerceIn(-90.0, 90.0),
+                "longitude" to longitude.coerceIn(-180.0, 180.0),
+                "radiusMeters" to radiusMeters.coerceIn(25, 3000),
+                "updatedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("ktvisOverrides").document(safeId).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetAllHiddenKtvisItems(currentOverrides: Collection<KtvisSpeedOverride>): Result<Int> {
+        try { requireUserId() } catch (e: Exception) { return Result.failure(e) }
+        if (!isCurrentUserAdmin()) {
+            return Result.failure(IllegalAccessException("Tik administratorius gali atstatyti KTVIS sinchronizaciją."))
+        }
+        var restored = 0
+        return try {
+            for (item in currentOverrides) {
+                if (item.hidden || item.overrideType == "RADAR_HIDE") {
+                    val safeId = sanitizeFirestoreId(item.sectorId.ifBlank { item.id })
+                    db.collection("ktvisOverrides").document(safeId).delete().await()
+                    restored++
+                }
+            }
+            Result.success(restored)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "ktvisOverrides")
             Result.failure(e)
         }
     }

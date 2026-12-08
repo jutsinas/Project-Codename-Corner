@@ -850,3 +850,629 @@ fun formatNavDuration(seconds: Double): String {
         "$totalMin min."
     }
 }
+
+fun formatEtaClockTime(remainingSeconds: Double): String {
+    val arrivalMs = System.currentTimeMillis() + (remainingSeconds.coerceAtLeast(0.0) * 1000.0).toLong()
+    val cal = java.util.Calendar.getInstance().apply { timeInMillis = arrivalMs }
+    return String.format(
+        Locale.US,
+        "%02d:%02d",
+        cal.get(java.util.Calendar.HOUR_OF_DAY),
+        cal.get(java.util.Calendar.MINUTE)
+    )
+}
+
+/**
+ * Waze-style bottom ETA & navigation bar shown at the bottom of the screen in Drive Mode ("Važiuoti").
+ * Includes:
+ * - Waze Search button (🔍) to add an intermediate stop or change destination
+ * - Arrival time (ETA), remaining minutes, and remaining kilometers (plus active stop chip if set)
+ * - Alternative routes selector button ("Maršrutai")
+ * - Exit Drive Mode button ("Baigti")
+ */
+@Composable
+fun WazeDriveBottomEtaBar(
+    activeRoute: NavigationRoute?,
+    alternativeRoutesCount: Int,
+    routeStopPin: DestinationPin?,
+    remainingMeters: Double,
+    remainingSeconds: Double,
+    onOpenSearchSheet: () -> Unit,
+    onOpenAlternativeRoutesSheet: () -> Unit,
+    onRemoveStop: () -> Unit,
+    onExitDriveMode: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = CarbonSurface.copy(alpha = 0.97f),
+        shape = RoundedCornerShape(24.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .border(
+                1.5.dp,
+                if (activeRoute != null) NitroCyan.copy(alpha = 0.85f) else AcidLime.copy(alpha = 0.75f),
+                RoundedCornerShape(24.dp)
+            )
+            .testTag("waze_drive_bottom_eta_bar")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            if (routeStopPin != null) {
+                Surface(
+                    color = AmberFlash.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .border(1.dp, AmberFlash.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = Icons.Filled.Flag,
+                                contentDescription = null,
+                                tint = AmberFlash,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Tarpinė stotelė: ${routeStopPin.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AmberFlash,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Pašalinti stotelę",
+                            tint = TextSecondary,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { onRemoveStop() }
+                                .testTag("remove_route_stop_button")
+                        )
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                // 1. Waze Search Button (🔍) — Add Stop or Change Address
+                Surface(
+                    color = AcidLime.copy(alpha = 0.18f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .border(1.5.dp, AcidLime, CircleShape)
+                        .clickable { onOpenSearchSheet() }
+                        .testTag("waze_drive_search_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = "Paieška / Pridėti stotelę",
+                            tint = AcidLime,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.width(10.dp))
+
+                // 2. Center Waze ETA / Duration / Distance Summary
+                if (activeRoute != null) {
+                    val etaClock = formatEtaClockTime(remainingSeconds)
+                    val durationText = formatNavDuration(remainingSeconds)
+                    val distText = formatNavDistance(remainingMeters)
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onOpenAlternativeRoutesSheet() }
+                            .padding(vertical = 2.dp)
+                            .testTag("waze_eta_summary_center")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = etaClock,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 22.sp,
+                                color = AcidLime
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "• $durationText",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = TextPrimary,
+                                modifier = Modifier.padding(bottom = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = if (alternativeRoutesCount > 0) {
+                                "$distText • ${activeRoute.destinationLabel} (${1 + alternativeRoutesCount} maršr.)"
+                            } else {
+                                "$distText • ${activeRoute.destinationLabel}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NitroCyan,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(Modifier.width(8.dp))
+                } else {
+                    // Free Drive Mode summary — tapping opens Waze address search
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onOpenSearchSheet() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Kur važiuojame?",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "Paspausk čia arba 🔍 įvesti adresą / stotelę",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
+
+                // 4. Exit Drive Mode Button ("Baigti")
+                Surface(
+                    color = RadarCrimson.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .border(1.5.dp, RadarCrimson.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
+                        .clickable { onExitDriveMode() }
+                        .testTag("exit_drive_mode_button")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Baigti važiavimą",
+                            tint = RadarCrimson,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Baigti",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Waze-style Drive Mode search sheet allowing the driver to either:
+ * - Add an intermediate stop ("Pridėti stotelę") along the current route, OR
+ * - Change the final destination ("Pakeisti tikslą")
+ * Plus 1-tap shortcuts for Home, Garage, Fuel Station, Car Wash, and Parking.
+ */
+@Composable
+fun WazeDriveSearchSheet(
+    hasActiveRoute: Boolean,
+    query: String,
+    suggestions: List<AddressSearchResult>,
+    isSearching: Boolean,
+    myLat: Double,
+    myLng: Double,
+    homeLat: Double?,
+    homeLng: Double?,
+    homeAddress: String,
+    garageLat: Double?,
+    garageLng: Double?,
+    garageAddress: String,
+    nearbyPois: List<AutomotivePoi>,
+    addAsStopMode: Boolean,
+    onToggleAddAsStopMode: (Boolean) -> Unit,
+    onQueryChange: (String) -> Unit,
+    onClearQuery: () -> Unit,
+    onSelectTarget: (lat: Double, lng: Double, label: String, asStop: Boolean) -> Unit,
+    onClose: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (hasActiveRoute && addAsStopMode) "Pridėti stotelę kelyje" else "Pasirinkti kelionės tikslą",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = if (hasActiveRoute) {
+                        "Pridėkite tarpinę stotelę arba pakeiskite galutinį maršruto adresą."
+                    } else {
+                        "Įveskite adresą arba pasirinkite greitą vietą vienu paspaudimu."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+            IconButton(onClick = onClose) {
+                Icon(Icons.Filled.Close, contentDescription = "Uždaryti", tint = TextSecondary)
+            }
+        }
+
+        if (hasActiveRoute) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    color = if (addAsStopMode) AmberFlash.copy(alpha = 0.22f) else CarbonElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .border(
+                            1.5.dp,
+                            if (addAsStopMode) AmberFlash else ChromeOutline,
+                            RoundedCornerShape(14.dp)
+                        )
+                        .clickable { onToggleAddAsStopMode(true) }
+                        .testTag("waze_mode_add_stop")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                    ) {
+                        Icon(Icons.Filled.Flag, contentDescription = null, tint = if (addAsStopMode) AmberFlash else TextSecondary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Pridėti stotelę",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (addAsStopMode) AmberFlash else TextSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Surface(
+                    color = if (!addAsStopMode) AcidLime.copy(alpha = 0.22f) else CarbonElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .border(
+                            1.5.dp,
+                            if (!addAsStopMode) AcidLime else ChromeOutline,
+                            RoundedCornerShape(14.dp)
+                        )
+                        .clickable { onToggleAddAsStopMode(false) }
+                        .testTag("waze_mode_change_dest")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                    ) {
+                        Icon(Icons.Filled.Navigation, contentDescription = null, tint = if (!addAsStopMode) AcidLime else TextSecondary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Pakeisti adresą",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (!addAsStopMode) AcidLime else TextSecondary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // Quick 1-Tap Waze Shortcuts (Namai, Garažas, Degalinė, Plovykla, Aikštelė)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (homeLat != null && homeLng != null) {
+                OutlinedButton(
+                    onClick = {
+                        onSelectTarget(
+                            homeLat,
+                            homeLng,
+                            homeAddress.ifBlank { "Namai" },
+                            hasActiveRoute && addAsStopMode
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("🏠 Namai", color = NitroCyan, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+            if (garageLat != null && garageLng != null) {
+                OutlinedButton(
+                    onClick = {
+                        onSelectTarget(
+                            garageLat,
+                            garageLng,
+                            garageAddress.ifBlank { "Garažas" },
+                            hasActiveRoute && addAsStopMode
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("🔧 Garažas", color = AcidLime, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+        }
+
+        val nearestFuel = nearbyPois
+            .filter { it.type == AutomotivePoiType.FUEL }
+            .minByOrNull { SectorSpeedEngine.haversineMeters(myLat, myLng, it.latitude, it.longitude) }
+        val nearestWash = nearbyPois
+            .filter { it.type == AutomotivePoiType.CAR_WASH_SELF || it.type == AutomotivePoiType.CAR_WASH_AUTO }
+            .minByOrNull { SectorSpeedEngine.haversineMeters(myLat, myLng, it.latitude, it.longitude) }
+        val nearestParking = nearbyPois
+            .filter { it.type == AutomotivePoiType.PARKING_REST }
+            .minByOrNull { SectorSpeedEngine.haversineMeters(myLat, myLng, it.latitude, it.longitude) }
+
+        if (nearestFuel != null || nearestWash != null || nearestParking != null) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                nearestFuel?.let { fuel ->
+                    OutlinedButton(
+                        onClick = {
+                            onSelectTarget(
+                                fuel.latitude,
+                                fuel.longitude,
+                                fuel.name,
+                                hasActiveRoute && addAsStopMode
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.LocalGasStation, contentDescription = null, tint = Color(0xFF00E676), modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Degalinė", fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+                nearestWash?.let { wash ->
+                    OutlinedButton(
+                        onClick = {
+                            onSelectTarget(
+                                wash.latitude,
+                                wash.longitude,
+                                wash.name,
+                                hasActiveRoute && addAsStopMode
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.LocalCarWash, contentDescription = null, tint = Color(0xFF29B6F6), modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Plovykla", fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+                nearestParking?.let { park ->
+                    OutlinedButton(
+                        onClick = {
+                            onSelectTarget(
+                                park.latitude,
+                                park.longitude,
+                                park.name,
+                                hasActiveRoute && addAsStopMode
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.LocalParking, contentDescription = null, tint = Color(0xFF90A4AE), modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Parkingas", fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        TopAddressSearchBar(
+            query = query,
+            suggestions = suggestions,
+            isSearching = isSearching,
+            myLat = myLat,
+            myLng = myLng,
+            onQueryChange = onQueryChange,
+            onClear = onClearQuery,
+            onSelectSuggestion = { result ->
+                onSelectTarget(
+                    result.lat,
+                    result.lng,
+                    result.shortTitle,
+                    hasActiveRoute && addAsStopMode
+                )
+            }
+        )
+
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * Waze-style Alternative Routes comparison bottom sheet showing the primary route and all OSRM alternative routes
+ * with arrival time (ETA), duration, distance, and main road summary ("per ...").
+ */
+@Composable
+fun WazeAlternativeRoutesSheet(
+    activeRoute: NavigationRoute,
+    alternativeRoutes: List<NavigationRoute>,
+    onSelectRoute: (NavigationRoute) -> Unit,
+    onAddStopClick: () -> Unit,
+    onClose: () -> Unit
+) {
+    val allRoutes = listOf(activeRoute) + alternativeRoutes
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Maršrutai į ${activeRoute.destinationLabel}",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Pasirinkite greičiausią arba alternatyvų kelią kaip Waze.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+            IconButton(onClick = onClose) {
+                Icon(Icons.Filled.Close, contentDescription = "Uždaryti", tint = TextSecondary)
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        allRoutes.forEachIndexed { idx, route ->
+            val isSelected = idx == 0
+            val etaClock = formatEtaClockTime(route.totalDurationSeconds)
+            val durationLabel = formatNavDuration(route.totalDurationSeconds)
+            val distLabel = formatNavDistance(route.totalDistanceMeters)
+            val roadSummary = route.summaryRoadLabel.ifBlank { "Pagrindinis kelias" }
+
+            Surface(
+                color = if (isSelected) AcidLime.copy(alpha = 0.14f) else CarbonElevated,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .border(
+                        1.5.dp,
+                        if (isSelected) AcidLime else NitroCyan.copy(alpha = 0.55f),
+                        RoundedCornerShape(18.dp)
+                    )
+                    .clickable {
+                        onSelectRoute(route)
+                        onClose()
+                    }
+                    .testTag("waze_route_option_$idx")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = durationLabel,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 18.sp,
+                                color = if (isSelected) AcidLime else TextPrimary
+                            )
+                            Surface(
+                                color = if (isSelected) AcidLime else NitroCyan.copy(alpha = 0.22f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = if (isSelected) "PASIRINKTAS" else "ALTERNATYVA #${idx + 1}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isSelected) OnAcidLime else NitroCyan,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = "per $roadSummary",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Atvykimas $etaClock • $distLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = null,
+                        tint = if (isSelected) AcidLime else NitroCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+
+        OutlinedButton(
+            onClick = {
+                onClose()
+                onAddStopClick()
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+        ) {
+            Icon(Icons.Filled.Flag, contentDescription = null, tint = AmberFlash, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Pridėti tarpinę stotelę kelyje", color = AmberFlash, fontWeight = FontWeight.Bold)
+        }
+
+        Spacer(Modifier.height(24.dp))
+    }
+}

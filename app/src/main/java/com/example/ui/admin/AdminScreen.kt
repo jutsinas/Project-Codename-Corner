@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
@@ -153,7 +154,14 @@ fun AdminPanelScreen(
     val ktvisSectors by viewModel.ktvisSectors.collectAsStateWithLifecycle()
     val ktvisAlerts by viewModel.ktvisAlerts.collectAsStateWithLifecycle()
     val ktvisLoading by viewModel.ktvisLoading.collectAsStateWithLifecycle()
+    val ktvisOverridesMap by viewModel.ktvisOverrides.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+
+    val roadSpeedOverrides = remember(ktvisOverridesMap) {
+        ktvisOverridesMap.values
+            .filter { it.overrideType == "ROAD_LIMIT" && !it.hidden }
+            .sortedByDescending { it.updatedAtMs }
+    }
 
     var isUnlocked by remember { mutableStateOf(false) }
     var showChangePinDialog by remember { mutableStateOf(false) }
@@ -211,8 +219,10 @@ fun AdminPanelScreen(
                 ktvisAlerts = ktvisAlerts,
                 customSectors = customSectors,
                 ktvisSectors = ktvisSectors,
+                roadSpeedOverrides = roadSpeedOverrides,
                 ktvisLoading = ktvisLoading,
                 onRefreshKtvis = { viewModel.refreshKtvisData(showToast = true) },
+                onResyncKtvisFromScratch = { viewModel.adminResyncKtvisFromScratch() },
                 onUpdateAlert = { id, type, note, active ->
                     viewModel.adminUpdateRoadAlert(id, type, note, active)
                 },
@@ -230,6 +240,25 @@ fun AdminPanelScreen(
                 },
                 onResetKtvisLimit = { sector ->
                     viewModel.adminResetKtvisSpeedOverride(sector)
+                },
+                onDeleteKtvisSector = { sector ->
+                    viewModel.adminDeleteKtvisSector(sector)
+                },
+                onDeleteKtvisRadar = { radar ->
+                    viewModel.adminDeleteKtvisRadar(radar)
+                },
+                onSaveRoadSpeedLimit = { existingId, roadName, lat, lng, radiusMeters, speedLimitKmh ->
+                    viewModel.adminSaveRoadSpeedLimit(
+                        existingId = existingId,
+                        roadName = roadName,
+                        latitude = lat,
+                        longitude = lng,
+                        radiusMeters = radiusMeters,
+                        speedLimitKmh = speedLimitKmh
+                    )
+                },
+                onDeleteRoadSpeedLimit = { overrideId ->
+                    viewModel.adminDeleteRoadSpeedLimit(overrideId)
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -461,6 +490,15 @@ private fun AdminPinGateContent(
     }
 }
 
+private data class RoadLimitDraft(
+    val existingId: String? = null,
+    val roadName: String = "",
+    val latitude: Double,
+    val longitude: Double,
+    val radiusMeters: Int = 250,
+    val speedLimitKmh: Int = 70
+)
+
 @Composable
 private fun AdminDashboardContent(
     myLat: Double,
@@ -469,14 +507,20 @@ private fun AdminDashboardContent(
     ktvisAlerts: List<RoadAlert>,
     customSectors: List<SpeedSector>,
     ktvisSectors: List<SpeedSector>,
+    roadSpeedOverrides: List<com.example.data.KtvisSpeedOverride>,
     ktvisLoading: Boolean,
     onRefreshKtvis: () -> Unit,
+    onResyncKtvisFromScratch: () -> Unit,
     onUpdateAlert: (String, AlertType, String, Boolean) -> Unit,
     onDeleteAlert: (String) -> Unit,
     onUpdateCustomSector: (String, String, Int, Boolean) -> Unit,
     onDeleteCustomSector: (String) -> Unit,
     onSetKtvisLimit: (SpeedSector, Int) -> Unit,
     onResetKtvisLimit: (SpeedSector) -> Unit,
+    onDeleteKtvisSector: (SpeedSector) -> Unit,
+    onDeleteKtvisRadar: (RoadAlert) -> Unit,
+    onSaveRoadSpeedLimit: (String?, String, Double, Double, Int, Int) -> Unit,
+    onDeleteRoadSpeedLimit: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -489,6 +533,7 @@ private fun AdminDashboardContent(
     var editingCustomSector by remember { mutableStateOf<SpeedSector?>(null) }
     var deletingCustomSector by remember { mutableStateOf<SpeedSector?>(null) }
     var selectedOfficialRadarInfo by remember { mutableStateOf<RoadAlert?>(null) }
+    var editingRoadLimitDraft by remember { mutableStateOf<RoadLimitDraft?>(null) }
 
     // Interactive Admin Map Camera State
     var adminMapLat by remember { mutableDoubleStateOf(myLat) }
@@ -541,15 +586,21 @@ private fun AdminDashboardContent(
             Tab(
                 selected = selectedTab == 3,
                 onClick = { selectedTab = 3 },
-                text = { Text("KTVIS greičiai (${ktvisSectors.size})", fontWeight = FontWeight.Bold) },
+                text = { Text("KTVIS ir greičiai (${ktvisSectors.size})", fontWeight = FontWeight.Bold) },
                 icon = { Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 modifier = Modifier.testTag("admin_tab_ktvis")
+            )
+            Tab(
+                selected = selectedTab == 4,
+                onClick = { selectedTab = 4 },
+                text = { Text("Serveris", fontWeight = FontWeight.Bold) },
+                icon = { Icon(Icons.Filled.Dns, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                modifier = Modifier.testTag("admin_tab_server")
             )
         }
 
         when (selectedTab) {
             0 -> {
-                // Interactive Admin Map Tab: tap any alert, user sector, or KTVIS sector directly on the map!
                 val combinedAlerts = remember(alerts, ktvisAlerts) { alerts + ktvisAlerts }
                 val combinedSectors = remember(customSectors, ktvisSectors) { customSectors + ktvisSectors }
 
@@ -575,6 +626,16 @@ private fun AdminDashboardContent(
                             adminMapLat = lat
                             adminMapLng = lng
                             adminMapZoom = zoom
+                        },
+                        onMapLongPress = { lat, lng ->
+                            editingRoadLimitDraft = RoadLimitDraft(
+                                existingId = null,
+                                roadName = "Kelio greičio ruožas",
+                                latitude = lat,
+                                longitude = lng,
+                                radiusMeters = 250,
+                                speedLimitKmh = 70
+                            )
                         },
                         onAlertClick = { clickedAlert ->
                             if (clickedAlert.isOfficialKtvis) {
@@ -605,17 +666,52 @@ private fun AdminDashboardContent(
                             .padding(12.dp)
                             .border(1.dp, AcidLime.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
-                            Icon(Icons.Filled.Place, contentDescription = null, tint = AcidLime, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = "Paspauskite ant bet kurio pranešimo, vartotojo sektoriaus ar KTVIS atkarpos žemėlapyje, kad iškart redaguotumėte ar pašalintumėte.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextPrimary
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Place, contentDescription = null, tint = AcidLime, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = "Paspauskite ant bet kurio KTVIS radaro, sektoriaus ar pranešimo, kad redaguotumėte/pašalintumėte. Ilgai palaikykite bet kurią kelio vietą, kad pakeistumėte kelio greičio limitą.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextPrimary
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        editingRoadLimitDraft = RoadLimitDraft(
+                                            existingId = null,
+                                            roadName = "Kelio greičio ruožas",
+                                            latitude = adminMapLat,
+                                            longitude = adminMapLng,
+                                            radiusMeters = 250,
+                                            speedLimitKmh = 70
+                                        )
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("admin_map_add_road_limit_button")
+                                ) {
+                                    Icon(Icons.Filled.Speed, contentDescription = null, tint = AcidLime, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("+ Kelio greičio limitas čia", color = AcidLime, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = onResyncKtvisFromScratch,
+                                    enabled = !ktvisLoading,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("admin_map_resync_ktvis_button")
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = NitroCyan, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Sinchronizuoti KTVIS", color = NitroCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
 
@@ -736,17 +832,64 @@ private fun AdminDashboardContent(
                 }
 
                 Column(modifier = Modifier.fillMaxSize()) {
+                    // Action bar for KTVIS resync from scratch + adding road speed limit override
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                    ) {
+                        Button(
+                            onClick = onResyncKtvisFromScratch,
+                            enabled = !ktvisLoading,
+                            colors = ButtonDefaults.buttonColors(containerColor = NitroCyan, contentColor = AsphaltBlack),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admin_resync_ktvis_button")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (ktvisLoading) "Sinchronizuojama..." else "Sinchronizuoti iš naujo iš KTVIS",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                editingRoadLimitDraft = RoadLimitDraft(
+                                    existingId = null,
+                                    roadName = "Kelio greičio ruožas",
+                                    latitude = adminMapLat,
+                                    longitude = adminMapLng,
+                                    radiusMeters = 250,
+                                    speedLimitKmh = 70
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.testTag("admin_add_road_limit_button")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, tint = AcidLime, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Kelio limitas", color = AcidLime, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
                     ) {
                         OutlinedTextField(
                             value = ktvisSearch,
                             onValueChange = { ktvisSearch = it.take(60) },
-                            placeholder = { Text("Ieškoti KTVIS sektoriaus (pvz., A1, Vilnius)...") },
+                            placeholder = { Text("Ieškoti KTVIS sektoriaus ar kelio (pvz., A1, Vilnius)...") },
                             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = AcidLime) },
                             singleLine = true,
                             modifier = Modifier
@@ -767,19 +910,60 @@ private fun AdminDashboardContent(
                         }
                     }
 
-                    if (filtered.isEmpty()) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(24.dp)) {
+                    LazyColumn(
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        if (roadSpeedOverrides.isNotEmpty()) {
+                            item(key = "road_speed_overrides_header") {
+                                Text(
+                                    text = "KEISTI KELIO GREIČIO LIMITAI (${roadSpeedOverrides.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AcidLime,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                )
+                            }
+                            items(roadSpeedOverrides, key = { "road_${it.sectorId}" }) { item ->
+                                AdminRoadSpeedOverrideCard(
+                                    overrideItem = item,
+                                    onShowOnMap = { openOnAdminMap(item.latitude, item.longitude, 15.2f) },
+                                    onEdit = {
+                                        editingRoadLimitDraft = RoadLimitDraft(
+                                            existingId = item.sectorId,
+                                            roadName = item.sectorName,
+                                            latitude = item.latitude,
+                                            longitude = item.longitude,
+                                            radiusMeters = item.radiusMeters,
+                                            speedLimitKmh = item.speedLimitKmh
+                                        )
+                                    },
+                                    onDelete = { onDeleteRoadSpeedLimit(item.sectorId) }
+                                )
+                            }
+                        }
+
+                        item(key = "ktvis_sectors_header") {
                             Text(
-                                if (ktvisLoading) "Kraunami oficialūs KTVIS sektoriai..." else "KTVIS sektorių nerasta.",
-                                color = TextSecondary
+                                text = "OFICIALŪS KTVIS SEKTORIAI (${filtered.size}) • Stacionarūs radarai: ${ktvisAlerts.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AmberFlash,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
                             )
                         }
-                    } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
+
+                        if (filtered.isEmpty()) {
+                            item(key = "ktvis_empty") {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().padding(24.dp)) {
+                                    Text(
+                                        if (ktvisLoading) "Kraunami oficialūs KTVIS sektoriai..." else "KTVIS sektorių nerasta.",
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                        } else {
                             items(filtered, key = { it.id }) { sector ->
                                 AdminKtvisSectorCard(
                                     sector = sector,
@@ -788,31 +972,156 @@ private fun AdminDashboardContent(
                                         val midLng = (sector.startLng + sector.endLng) / 2.0
                                         openOnAdminMap(midLat, midLng, 13.5f)
                                     },
-                                    onEditSpeed = { editingKtvisSector = sector }
+                                    onEditSpeed = { editingKtvisSector = sector },
+                                    onDeleteSector = { onDeleteKtvisSector(sector) }
                                 )
                             }
                         }
                     }
                 }
             }
+
+            4 -> {
+                SelfHostedServerTabContent()
+            }
         }
     }
 
-    // Official KTVIS Stationary Radar Info Dialog (when tapped on Admin Map)
+    // Official KTVIS Stationary Radar Info Dialog (when tapped on Admin Map) with Delete button
     selectedOfficialRadarInfo?.let { radar ->
         AlertDialog(
             onDismissRequest = { selectedOfficialRadarInfo = null },
             containerColor = CarbonSurface,
             title = { Text("Oficialus KTVIS matuoklis", color = AmberFlash) },
             text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = radar.note.ifBlank { "Via Lietuva stacionarus greičio matuoklis (gis.ktvis.lt)." },
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Galite ištrinti šį KTVIS radarą iš žemėlapio. Bet kada galėsite jį atstatyti paspaudę „Sinchronizuoti iš naujo iš KTVIS“.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteKtvisRadar(radar)
+                        selectedOfficialRadarInfo = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RadarCrimson, contentColor = Color.White),
+                    modifier = Modifier.testTag("admin_delete_ktvis_radar_button")
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Ištrinti KTVIS radarą", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedOfficialRadarInfo = null }) {
+                    Text("Uždaryti", color = TextSecondary, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    // Add or Edit Road Speed Limit Dialog
+    editingRoadLimitDraft?.let { draft ->
+        var roadNameInput by remember(draft) { mutableStateOf(draft.roadName) }
+        var speedLimitInput by remember(draft) { mutableStateOf(draft.speedLimitKmh.toString()) }
+        var radiusInput by remember(draft) { mutableStateOf(draft.radiusMeters.toString()) }
+        val roadPresets = listOf(30, 40, 50, 70, 80, 90, 100, 110, 130)
+
+        AlertDialog(
+            onDismissRequest = { editingRoadLimitDraft = null },
+            containerColor = CarbonSurface,
+            title = {
                 Text(
-                    text = radar.note.ifBlank { "Via Lietuva stacionarus greičio matuoklis (gis.ktvis.lt)." },
+                    if (draft.existingId == null) "Nustatyti kelio greičio limitą" else "Redaguoti kelio greičio limitą",
                     color = TextPrimary
                 )
             },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Koordinatės: ${"%.5f".format(draft.latitude)}, ${"%.5f".format(draft.longitude)} • Šis greičio limitas bus iškart rodomas visiems vairuotojams važiuojant šiuo kelio ruožu.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    OutlinedTextField(
+                        value = roadNameInput,
+                        onValueChange = { roadNameInput = it.take(100) },
+                        label = { Text("Kelio / gatvės pavadinimas") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        roadPresets.forEach { preset ->
+                            FilterChip(
+                                selected = speedLimitInput.toIntOrNull() == preset,
+                                onClick = { speedLimitInput = preset.toString() },
+                                label = { Text("$preset") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AcidLime,
+                                    selectedLabelColor = OnAcidLime
+                                )
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = speedLimitInput,
+                            onValueChange = { speedLimitInput = it.filter(Char::isDigit).take(3) },
+                            label = { Text("Greitis (km/h)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = radiusInput,
+                            onValueChange = { radiusInput = it.filter(Char::isDigit).take(4) },
+                            label = { Text("Spindulys (m)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            },
             confirmButton = {
-                TextButton(onClick = { selectedOfficialRadarInfo = null }) {
-                    Text("Uždaryti", color = AcidLime, fontWeight = FontWeight.Bold)
+                val parsedSpeed = speedLimitInput.toIntOrNull()
+                val parsedRadius = radiusInput.toIntOrNull()
+                Button(
+                    enabled = roadNameInput.trim().isNotEmpty() &&
+                        parsedSpeed != null && parsedSpeed in 10..150 &&
+                        parsedRadius != null && parsedRadius in 20..5000,
+                    onClick = {
+                        if (parsedSpeed != null && parsedRadius != null) {
+                            onSaveRoadSpeedLimit(
+                                draft.existingId,
+                                roadNameInput.trim(),
+                                draft.latitude,
+                                draft.longitude,
+                                parsedRadius,
+                                parsedSpeed
+                            )
+                            editingRoadLimitDraft = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AcidLime, contentColor = OnAcidLime)
+                ) {
+                    Text("Išsaugoti", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingRoadLimitDraft = null }) {
+                    Text("Atšaukti", color = TextSecondary)
                 }
             }
         )
@@ -1064,14 +1373,14 @@ private fun AdminDashboardContent(
         )
     }
 
-    // Edit Official KTVIS Sector Speed Limit Dialog
+    // Edit Official KTVIS Sector Speed Limit Dialog (with Delete KTVIS sector button)
     editingKtvisSector?.let { sector ->
         var limitInput by remember(sector) { mutableStateOf(sector.speedLimitKmh.toString()) }
 
         AlertDialog(
             onDismissRequest = { editingKtvisSector = null },
             containerColor = CarbonSurface,
-            title = { Text("Keisti KTVIS greitį", color = TextPrimary) },
+            title = { Text("Valdyti KTVIS sektorių", color = TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(sector.name, style = MaterialTheme.typography.titleSmall, color = AmberFlash, fontWeight = FontWeight.Bold)
@@ -1115,6 +1424,19 @@ private fun AdminDashboardContent(
                             Text("Atstatyti originalų (${sector.originalKtvisLimitKmh} km/h)", color = NitroCyan)
                         }
                     }
+                    OutlinedButton(
+                        onClick = {
+                            onDeleteKtvisSector(sector)
+                            editingKtvisSector = null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_delete_ktvis_sector_button")
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, tint = RadarCrimson, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ištrinti šį KTVIS sektorių", color = RadarCrimson)
+                    }
                 }
             },
             confirmButton = {
@@ -1138,6 +1460,66 @@ private fun AdminDashboardContent(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun AdminRoadSpeedOverrideCard(
+    overrideItem: com.example.data.KtvisSpeedOverride,
+    onShowOnMap: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        color = CarbonSurface,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.2.dp, AcidLime.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+            .clickable(onClick = onEdit)
+            .testTag("admin_road_limit_card_${overrideItem.sectorId}")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(12.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = overrideItem.sectorName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = "Spindulys: ${overrideItem.radiusMeters} m • ${"%.4f".format(overrideItem.latitude)}, ${"%.4f".format(overrideItem.longitude)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+            }
+            Surface(
+                color = AcidLime.copy(alpha = 0.2f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.border(1.2.dp, AcidLime, RoundedCornerShape(10.dp))
+            ) {
+                Text(
+                    text = "${overrideItem.speedLimitKmh} km/h",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp,
+                    color = AcidLime,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+            IconButton(onClick = onShowOnMap) {
+                Icon(Icons.Filled.Place, contentDescription = "Rodyti žemėlapyje", tint = AcidLime)
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Filled.Delete, contentDescription = "Pašalinti", tint = RadarCrimson)
+            }
+        }
     }
 }
 
@@ -1315,7 +1697,8 @@ private fun AdminCustomSectorCard(
 private fun AdminKtvisSectorCard(
     sector: SpeedSector,
     onShowOnMap: () -> Unit,
-    onEditSpeed: () -> Unit
+    onEditSpeed: () -> Unit,
+    onDeleteSector: () -> Unit
 ) {
     Surface(
         color = CarbonSurface,
@@ -1357,6 +1740,9 @@ private fun AdminKtvisSectorCard(
             }
             IconButton(onClick = onShowOnMap, modifier = Modifier.testTag("admin_map_ktvis_${sector.id}")) {
                 Icon(Icons.Filled.Place, contentDescription = "Rodyti žemėlapyje", tint = AcidLime)
+            }
+            IconButton(onClick = onDeleteSector, modifier = Modifier.testTag("admin_delete_ktvis_${sector.id}")) {
+                Icon(Icons.Filled.Delete, contentDescription = "Ištrinti KTVIS sektorių", tint = RadarCrimson)
             }
             Surface(
                 color = if (sector.isOverriddenByAdmin) AcidLime.copy(alpha = 0.2f) else CarbonElevated,

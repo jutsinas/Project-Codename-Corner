@@ -167,8 +167,11 @@ test("CarPost + Comments: PUBLIC visible & commentable; FRIENDS strictly limited
       caption: "Naktinis Vilnius",
       carId: "car_1",
       carLabel: "BMW M340i • 275 kW",
+      taggedDriverUids: [BOB_UID],
+      taggedDriverLabels: [`${BOB_UID}|Tomas (@tomas)`],
+      taggedCarLabels: ["Porsche 911 GT3 • Tomas"],
       visibility: "PUBLIC",
-      allowedViewerUids: [ALICE_UID],
+      allowedViewerUids: [ALICE_UID, BOB_UID],
       likedUids: [],
       commentCount: 0,
       createdAt: ts,
@@ -343,10 +346,26 @@ test("Admin security rules: ktvisOverrides, adminSettings, and cross-user roadAl
       sectorId: "ktvis_sec_1",
       sectorName: "A1 Vilnius-Kaunas",
       speedLimitKmh: 110,
+      hidden: false,
+      overrideType: "SECTOR",
       updatedByUid: "admin_uid_1",
       updatedAt: ts,
     })
   );
+  await assertSucceeds(
+    adminDb.collection("ktvisOverrides").doc("road_limit_1").set({
+      sectorId: "road_limit_1",
+      sectorName: "Geležinio Vilko g.",
+      speedLimitKmh: 80,
+      overrideType: "ROAD_LIMIT",
+      latitude: 54.6982,
+      longitude: 25.2615,
+      radiusMeters: 250,
+      updatedByUid: "admin_uid_1",
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(adminDb.collection("ktvisOverrides").doc("road_limit_1").delete());
   await assertSucceeds(bobDb.collection("ktvisOverrides").get());
 
   // Road alerts: Bob creates alert, Charlie cannot edit/delete, Admin can edit type/note/active and delete

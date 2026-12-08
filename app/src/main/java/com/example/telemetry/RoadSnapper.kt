@@ -154,4 +154,136 @@ object RoadSnapper {
 
     fun absAngleDiffDeg(aDeg: Double, bDeg: Double): Double =
         abs(shortestAngleDiffDeg(aDeg, bDeg))
+
+    fun normalizeDeg(deg: Double): Double = ((deg % 360.0) + 360.0) % 360.0
+
+    data class TrajectorySample(
+        val lat: Double,
+        val lng: Double,
+        val timestampMs: Long
+    )
+
+    /**
+     * Predicts the true driving direction from a multi-point trajectory buffer, GPS course,
+     * and optional snapped road segment tangent bearing so the map never spins or wobbles on GPS inaccuracies.
+     *
+     * - When speed < 6 km/h, preserves [previousHeadingDeg] (prevents stationary/low-speed map spinning).
+     * - Uses a baseline vector over 8..32 meters of real travel from [history] to filter out 1-second GPS lateral jitter.
+     * - Aligns to the snapped road segment's forward or reverse tangent ([roadSegmentBearingDeg]) when moving along a road.
+     * - Applies a turn-rate limiter based on elapsed time so sudden single-sample glitches cannot whip the camera around.
+     */
+    fun predictDrivingHeadingDeg(
+        history: MutableList<TrajectorySample>,
+        currentLat: Double,
+        currentLng: Double,
+        currentTimestampMs: Long,
+        rawGpsHeadingDeg: Double,
+        speedKmh: Int,
+        previousHeadingDeg: Double,
+        roadSegmentBearingDeg: Double? = null,
+        isBidirectionalRoadSegment: Boolean = true
+    ): Double {
+        // 1. Update trajectory ring buffer when moved >= 3.2 meters from the last recorded point
+        val lastSample = history.lastOrNull()
+        if (lastSample == null) {
+            history.add(TrajectorySample(currentLat, currentLng, currentTimestampMs))
+        } else {
+            val movedFromLast = SectorSpeedEngine.haversineMeters(
+                lastSample.lat,
+                lastSample.lng,
+                currentLat,
+                currentLng
+            )
+            if (movedFromLast >= 3.2) {
+                history.add(TrajectorySample(currentLat, currentLng, currentTimestampMs))
+                while (history.size > 14) {
+                    history.removeAt(0)
+                }
+            }
+        }
+
+        // 2. At very low speed (< 6 km/h), freeze the driving heading so GPS noise or car magnetometer interference never spins the map
+        if (speedKmh < 6) {
+            return normalizeDeg(previousHeadingDeg)
+        }
+
+        // 3. Find an anchor point 9..35 meters behind current position for a stable net movement vector
+        var trajectoryBearing: Double? = null
+        var trajectoryDistMeters = 0.0
+        for (i in history.indices.reversed()) {
+            val pt = history[i]
+            val ageMs = currentTimestampMs - pt.timestampMs
+            if (ageMs > 18_000L) break
+            val dist = SectorSpeedEngine.haversineMeters(pt.lat, pt.lng, currentLat, currentLng)
+            if (dist >= 9.0) {
+                trajectoryBearing = bearingBetweenDeg(pt.lat, pt.lng, currentLat, currentLng)
+                trajectoryDistMeters = dist
+                if (dist >= 16.0) break
+            }
+        }
+
+        // 4. Blend raw GPS course with multi-meter trajectory vector
+        val motionHeading = if (trajectoryBearing != null) {
+            val rawDiff = absAngleDiffDeg(trajectoryBearing, rawGpsHeadingDeg)
+            if (rawDiff <= 45.0 && speedKmh >= 18) {
+                // Blend 65% stable trajectory vector + 35% instantaneous GPS Doppler bearing
+                val d = shortestAngleDiffDeg(trajectoryBearing, rawGpsHeadingDeg)
+                normalizeDeg(trajectoryBearing + d * 0.35)
+            } else {
+                // Trust multi-meter net displacement vector over noisy single-point bearing
+                trajectoryBearing
+            }
+        } else if (speedKmh >= 14) {
+            rawGpsHeadingDeg
+        } else {
+            // Haven't moved 9 meters yet at low speed -> keep previous heading steady
+            return normalizeDeg(previousHeadingDeg)
+        }
+
+        // 5. If snapped to a road segment, align with the road's tangent direction
+        val roadAlignedHeading = if (roadSegmentBearingDeg != null && !roadSegmentBearingDeg.isNaN()) {
+            val candidateForward = normalizeDeg(roadSegmentBearingDeg)
+            val candidateReverse = normalizeDeg(roadSegmentBearingDeg + 180.0)
+            val chosenTangent = if (!isBidirectionalRoadSegment) {
+                candidateForward
+            } else {
+                if (absAngleDiffDeg(motionHeading, candidateForward) <= absAngleDiffDeg(motionHeading, candidateReverse)) {
+                    candidateForward
+                } else {
+                    candidateReverse
+                }
+            }
+            val diffToRoad = shortestAngleDiffDeg(motionHeading, chosenTangent)
+            if (abs(diffToRoad) <= 52.0) {
+                // Lock 72% onto the road centerline tangent so the map stays parallel to the street
+                normalizeDeg(motionHeading + diffToRoad * 0.72)
+            } else {
+                motionHeading
+            }
+        } else {
+            motionHeading
+        }
+
+        // 6. Angular turn-rate limiter + deadband against previous heading
+        val totalDelta = shortestAngleDiffDeg(previousHeadingDeg, roadAlignedHeading)
+        val absDelta = abs(totalDelta)
+
+        // Ignore micro-fluctuations under 3.0 degrees
+        if (absDelta < 3.0) {
+            return normalizeDeg(previousHeadingDeg)
+        }
+
+        // Require at least 11m of confirmed trajectory travel before allowing a U-turn (> 110 deg) flip
+        if (absDelta > 110.0 && trajectoryDistMeters < 11.0) {
+            return normalizeDeg(previousHeadingDeg + totalDelta.coerceIn(-22.0, 22.0))
+        }
+
+        val maxStepDeg = when {
+            speedKmh >= 70 -> 28.0
+            speedKmh >= 30 -> 42.0
+            else -> 55.0
+        }
+        val clampedStep = totalDelta.coerceIn(-maxStepDeg, maxStepDeg)
+        return normalizeDeg(previousHeadingDeg + clampedStep)
+    }
 }

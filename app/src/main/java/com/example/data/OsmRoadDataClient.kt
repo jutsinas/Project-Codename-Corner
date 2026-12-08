@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.util.Log
+import com.example.telemetry.RoadSnapper
 import com.example.telemetry.SectorSpeedEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -41,18 +42,86 @@ object OsmRoadDataClient {
         "living_street", "road", "service"
     )
 
+    private data class CachedRoadSegment(
+        val points: List<Pair<Double, Double>>,
+        val limitKmh: Int,
+        val roadName: String,
+        val isEstimated: Boolean,
+        val highway: String
+    )
+
+    @Volatile
+    private var cachedRoadSegments: List<CachedRoadSegment> = emptyList()
+
+    data class CachedRoadSnapResult(
+        val lat: Double,
+        val lng: Double,
+        val segmentBearingDeg: Double
+    )
+
+    /**
+     * Synchronously snaps [lat], [lng] onto the nearest cached road polyline and resolves its speed limit
+     * and road tangent bearing with 0 ms latency on every GPS sample—even when no route is set!
+     */
+    fun snapAndResolveSpeedFromCache(
+        lat: Double,
+        lng: Double,
+        maxSnapMeters: Double = 36.0
+    ): Pair<CachedRoadSnapResult?, RoadSpeedInfo?> {
+        val segments = cachedRoadSegments
+        if (segments.isEmpty()) return null to null
+
+        var bestSnap: CachedRoadSnapResult? = null
+        var bestSnapDist = Double.MAX_VALUE
+        var bestSpeedInfo: RoadSpeedInfo? = null
+        var bestSpeedScore = Double.MAX_VALUE
+
+        for (seg in segments) {
+            if (seg.points.size < 2) continue
+            val snap = RoadSnapper.snapToPolyline(
+                lat = lat,
+                lng = lng,
+                polyline = seg.points,
+                maxSnapMeters = 60.0
+            ) ?: continue
+            if (snap.distanceMeters < bestSnapDist) {
+                bestSnapDist = snap.distanceMeters
+                bestSnap = CachedRoadSnapResult(
+                    lat = snap.snappedLat,
+                    lng = snap.snappedLng,
+                    segmentBearingDeg = snap.segmentBearingDeg
+                )
+            }
+            val explicitBonus = if (!seg.isEstimated) 0.0 else 18.0
+            val servicePenalty = if (seg.highway == "service") 65.0 else 0.0
+            val score = snap.distanceMeters + explicitBonus + servicePenalty
+            if (snap.distanceMeters <= 48.0 && score < bestSpeedScore) {
+                bestSpeedScore = score
+                bestSpeedInfo = RoadSpeedInfo(
+                    limitKmh = seg.limitKmh,
+                    roadName = seg.roadName,
+                    isEstimated = seg.isEstimated
+                )
+            }
+        }
+
+        val finalSnap = if (bestSnapDist <= maxSnapMeters) bestSnap else null
+        return finalSnap to bestSpeedInfo
+    }
+
     suspend fun fetchRoadSpeedLimit(lat: Double, lng: Double): RoadSpeedInfo? = withContext(Dispatchers.IO) {
         val query = String.format(
             Locale.US,
-            "[out:json][timeout:6];way(around:45,%.5f,%.5f)[highway];out tags center 12;",
+            "[out:json][timeout:6];way(around:160,%.5f,%.5f)[highway];out tags geom 28;",
             lat,
             lng
         )
-        val json = executeOverpass(query) ?: return@withContext null
-        val elements = json.optJSONArray("elements") ?: return@withContext null
+        val json = executeOverpass(query) ?: return@withContext snapAndResolveSpeedFromCache(lat, lng).second
+        val elements = json.optJSONArray("elements") ?: return@withContext snapAndResolveSpeedFromCache(lat, lng).second
 
         var bestCandidate: RoadSpeedInfo? = null
         var bestScore = Double.MAX_VALUE
+        val parsedSegments = ArrayList<CachedRoadSegment>(elements.length())
 
         for (i in 0 until elements.length()) {
             val el = elements.optJSONObject(i) ?: continue
@@ -71,21 +140,48 @@ object OsmRoadDataClient {
                 tags.optString("name").takeIf { it.isNotBlank() }
             ).joinToString(" • ")
 
-            val center = el.optJSONObject("center")
-            val dist = if (center != null) {
-                SectorSpeedEngine.haversineMeters(
-                    lat,
-                    lng,
-                    center.optDouble("lat", lat),
-                    center.optDouble("lon", lng)
+            val geomArr = el.optJSONArray("geometry")
+            val pts = ArrayList<Pair<Double, Double>>(geomArr?.length() ?: 0)
+            if (geomArr != null) {
+                for (gIdx in 0 until geomArr.length()) {
+                    val gObj = geomArr.optJSONObject(gIdx) ?: continue
+                    val gLat = gObj.optDouble("lat", Double.NaN)
+                    val gLng = gObj.optDouble("lon", Double.NaN)
+                    if (!gLat.isNaN() && !gLng.isNaN()) {
+                        pts += (gLat to gLng)
+                    }
+                }
+            }
+
+            if (pts.size >= 2) {
+                parsedSegments += CachedRoadSegment(
+                    points = pts,
+                    limitKmh = limit,
+                    roadName = roadName,
+                    isEstimated = explicitLimit == null,
+                    highway = highway
                 )
+            }
+
+            val dist = if (pts.size >= 2) {
+                RoadSnapper.distanceToPolylineMeters(lat, lng, pts)
             } else {
-                25.0
+                val center = el.optJSONObject("center")
+                if (center != null) {
+                    SectorSpeedEngine.haversineMeters(
+                        lat,
+                        lng,
+                        center.optDouble("lat", lat),
+                        center.optDouble("lon", lng)
+                    )
+                } else {
+                    25.0
+                }
             }
 
             // Prefer explicit maxspeed tags and primary/trunk/motorway roads over tiny service lanes
-            val explicitBonus = if (explicitLimit != null) 0.0 else 40.0
-            val servicePenalty = if (highway == "service") 120.0 else 0.0
+            val explicitBonus = if (explicitLimit != null) 0.0 else 22.0
+            val servicePenalty = if (highway == "service") 90.0 else 0.0
             val score = dist + explicitBonus + servicePenalty
 
             if (score < bestScore) {
@@ -96,6 +192,9 @@ object OsmRoadDataClient {
                     isEstimated = explicitLimit == null
                 )
             }
+        }
+        if (parsedSegments.isNotEmpty()) {
+            cachedRoadSegments = parsedSegments
         }
         bestCandidate
     }
@@ -353,7 +452,7 @@ object OsmRoadDataClient {
     }
 
     private fun executeOverpass(query: String): JSONObject? {
-        for (endpoint in OVERPASS_ENDPOINTS) {
+        for (endpoint in SelfHostedServerConfig.getOverpassEndpoints()) {
             try {
                 val formBody = FormBody.Builder()
                     .add("data", query)

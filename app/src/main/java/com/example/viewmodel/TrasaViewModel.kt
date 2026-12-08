@@ -34,7 +34,9 @@ import com.example.data.SpeedSector
 import com.example.data.TrasaRepository
 import com.example.data.UpcomingRoadAlert
 import com.example.data.UserProfile
+import com.example.telemetry.CarAutoCommand
 import com.example.telemetry.GpsSample
+import com.example.telemetry.NavigationStateBridge
 import com.example.telemetry.RoadSnapper
 import com.example.telemetry.SectorSpeedEngine
 import java.security.MessageDigest
@@ -174,18 +176,29 @@ class TrasaViewModel(
     }
 
     // --- Official KTVIS (Via Lietuva) Radars & Speed Sectors ---
-    private val _ktvisAlerts = MutableStateFlow<List<RoadAlert>>(emptyList())
-    val ktvisAlerts: StateFlow<List<RoadAlert>> = _ktvisAlerts.asStateFlow()
+    private val _rawKtvisAlerts = MutableStateFlow<List<RoadAlert>>(emptyList())
+    val ktvisAlerts: StateFlow<List<RoadAlert>> = combine(
+        _rawKtvisAlerts,
+        ktvisOverrides
+    ) { radars, overrides ->
+        radars.filter { radar ->
+            val sanitizedId = TrasaRepository.sanitizeFirestoreId(radar.id)
+            val override = overrides[sanitizedId] ?: overrides[radar.id]
+            override?.hidden != true
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     private val _ktvisSectors = MutableStateFlow<List<SpeedSector>>(emptyList())
     val ktvisSectors: StateFlow<List<SpeedSector>> = combine(
         _ktvisSectors,
         ktvisOverrides
     ) { sectors, overrides ->
-        sectors.map { sector ->
+        sectors.mapNotNull { sector ->
             val sanitizedId = TrasaRepository.sanitizeFirestoreId(sector.id)
             val override = overrides[sanitizedId] ?: overrides[sector.id]
-            if (override != null) {
+            if (override?.hidden == true) {
+                null
+            } else if (override != null && (override.overrideType == "SECTOR" || override.overrideType.isBlank())) {
                 sector.copy(
                     speedLimitKmh = override.speedLimitKmh,
                     originalKtvisLimitKmh = sector.speedLimitKmh,
@@ -208,7 +221,7 @@ class TrasaViewModel(
 
     val allMapAlerts: StateFlow<List<RoadAlert>> = combine(
         roadAlerts,
-        _ktvisAlerts,
+        ktvisAlerts,
         _ktvisEnabled
     ) { community, official, enabled ->
         if (enabled) community + official else community
@@ -222,15 +235,21 @@ class TrasaViewModel(
         if (enabled) community + official else community
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    // --- Waze-Style Drive Mode, OSRM Navigation & Auto-Rerouting ---
+    // --- Waze-Style Drive Mode, OSRM Navigation, Alternative Routes & Intermediate Stop ---
     private val _driveMode = MutableStateFlow(DriveMode.IDLE)
     val driveMode: StateFlow<DriveMode> = _driveMode.asStateFlow()
 
     private val _destinationPin = MutableStateFlow<DestinationPin?>(null)
     val destinationPin: StateFlow<DestinationPin?> = _destinationPin.asStateFlow()
 
+    private val _routeStopPin = MutableStateFlow<DestinationPin?>(null)
+    val routeStopPin: StateFlow<DestinationPin?> = _routeStopPin.asStateFlow()
+
     private val _activeRoute = MutableStateFlow<NavigationRoute?>(null)
     val activeRoute: StateFlow<NavigationRoute?> = _activeRoute.asStateFlow()
+
+    private val _alternativeRoutes = MutableStateFlow<List<NavigationRoute>>(emptyList())
+    val alternativeRoutes: StateFlow<List<NavigationRoute>> = _alternativeRoutes.asStateFlow()
 
     private val _currentStepIndex = MutableStateFlow(0)
     val currentStepIndex: StateFlow<Int> = _currentStepIndex.asStateFlow()
@@ -264,9 +283,15 @@ class TrasaViewModel(
     private val _upcomingRoadAlert = MutableStateFlow<UpcomingRoadAlert?>(null)
     val upcomingRoadAlert: StateFlow<UpcomingRoadAlert?> = _upcomingRoadAlert.asStateFlow()
 
-    // --- Automatic Road Speed Limit (openmap.lt / OSM maxspeed) ---
-    private val _autoRoadSpeed = MutableStateFlow<RoadSpeedInfo?>(null)
-    val autoRoadSpeed: StateFlow<RoadSpeedInfo?> = _autoRoadSpeed.asStateFlow()
+    // --- Automatic Road Speed Limit (openmap.lt / OSM maxspeed + Admin ROAD_LIMIT overrides) ---
+    private val _osmAutoRoadSpeed = MutableStateFlow<RoadSpeedInfo?>(null)
+    val autoRoadSpeed: StateFlow<RoadSpeedInfo?> = combine(
+        _osmAutoRoadSpeed,
+        ktvisOverrides,
+        _telemetry
+    ) { osmSpeed, overrides, telem ->
+        resolveAdminRoadSpeedOverride(telem.latitude, telem.longitude, overrides) ?: osmSpeed
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
     // --- Automotive POIs (Car Washes, Fuel, Parking/Rest Areas) ---
     private val _automotivePois = MutableStateFlow<List<AutomotivePoi>>(emptyList())
@@ -276,7 +301,8 @@ class TrasaViewModel(
         setOf(
             AutomotivePoiType.CAR_WASH_SELF,
             AutomotivePoiType.CAR_WASH_AUTO,
-            AutomotivePoiType.FUEL
+            AutomotivePoiType.FUEL,
+            AutomotivePoiType.PARKING_REST
         )
     )
     val enabledPoiTypes: StateFlow<Set<AutomotivePoiType>> = _enabledPoiTypes.asStateFlow()
@@ -315,6 +341,11 @@ class TrasaViewModel(
     private var lastFreeDriveSnapDeltaLat: Double = 0.0
     private var lastFreeDriveSnapDeltaLng: Double = 0.0
     private var lastFreeDriveSnapValidUntilMs: Long = 0L
+    private val trajectoryHistory = mutableListOf<RoadSnapper.TrajectorySample>()
+
+    // Auto-check-in tracking for Car Meets ("Aš spote")
+    private var autoCheckedInMeetId: String? = null
+    private var lastMeetCheckInSyncMs: Long = 0L
 
     // Upcoming Road Alert tracking (Waze-style approach & auto-dismiss after passing)
     private var trackedAlertId: String? = null
@@ -327,25 +358,118 @@ class TrasaViewModel(
             repository.ensureUserProfile(initialDisplayName)
         }
         refreshKtvisData(showToast = false)
+        // Immediately load initial speed limit and POIs around default/current position
+        val initTelem = _telemetry.value
+        refreshAutoSpeedLimitIfNeeded(initTelem.latitude, initTelem.longitude, force = true)
+        forceLoadPoisAround(initTelem.latitude, initTelem.longitude)
+
         viewModelScope.launch {
-            combine(acceptedFriendUids, myProfile, myCars) { friends, profile, cars ->
-                Triple(friends, profile, cars.firstOrNull { it.activeCar } ?: cars.firstOrNull())
+            combine(acceptedFriendUids, myProfile, myCars, meets) { friends, profile, cars, _ ->
+                val activeCar = cars.firstOrNull { it.activeCar } ?: cars.firstOrNull()
+                NavigationStateBridge.updateSnapshot { snap ->
+                    snap.copy(
+                        homePin = if (profile?.homeLat != null && profile.homeLng != null) {
+                            DestinationPin(
+                                lat = profile.homeLat,
+                                lng = profile.homeLng,
+                                label = profile.homeAddress.ifBlank { "Namai" }
+                            )
+                        } else null,
+                        garagePin = if (profile?.garageLat != null && profile.garageLng != null) {
+                            DestinationPin(
+                                lat = profile.garageLat,
+                                lng = profile.garageLng,
+                                label = profile.garageAddress.ifBlank { "Garažas" }
+                            )
+                        } else null
+                    )
+                }
+                Triple(friends, profile, activeCar)
             }.collect { (friends, profile, car) ->
                 if (profile != null) {
                     syncMyLocationToCloud(force = true, friendsOverride = friends, profileOverride = profile, carOverride = car)
                 }
             }
         }
+
+        // Listen for commands from Android Auto Navigation-Only interface
+        viewModelScope.launch {
+            NavigationStateBridge.commands.collect { cmd ->
+                when (cmd) {
+                    is com.example.telemetry.CarAutoCommand.StartRoute -> {
+                        startRouteToPoint(cmd.lat, cmd.lng, cmd.label)
+                    }
+                    is com.example.telemetry.CarAutoCommand.StopRoute -> {
+                        exitDriveMode()
+                    }
+                }
+            }
+        }
+
+        // Listen for background GPS samples from TrasaLocationForegroundService when screen is off/locked
+        viewModelScope.launch {
+            NavigationStateBridge.backgroundGpsSamples.collect { sample ->
+                val lastFix = _telemetry.value.lastFixTimestampMs
+                if (sample.timestampMs - lastFix >= 900L) {
+                    onGpsSample(sample)
+                }
+            }
+        }
+    }
+
+    private fun resolveAdminRoadSpeedOverride(
+        lat: Double,
+        lng: Double,
+        overrides: Map<String, KtvisSpeedOverride> = ktvisOverrides.value
+    ): RoadSpeedInfo? {
+        var best: KtvisSpeedOverride? = null
+        var bestDist = Double.MAX_VALUE
+        for (item in overrides.values) {
+            if (item.overrideType != "ROAD_LIMIT" || item.hidden) continue
+            val radius = item.radiusMeters.toDouble().coerceIn(20.0, 5000.0)
+            val dist = SectorSpeedEngine.haversineMeters(lat, lng, item.latitude, item.longitude)
+            if (dist <= radius && dist < bestDist) {
+                bestDist = dist
+                best = item
+            }
+        }
+        return best?.let {
+            RoadSpeedInfo(
+                limitKmh = it.speedLimitKmh,
+                roadName = it.sectorName.ifBlank { "Admin kelio limitas" },
+                isEstimated = false
+            )
+        }
+    }
+
+    private fun syncBridgeNavigationState() {
+        val t = _telemetry.value
+        val roadSpeed = autoRoadSpeed.value
+        NavigationStateBridge.updateSnapshot { snap ->
+            snap.copy(
+                activeRoute = _activeRoute.value,
+                currentStepIndex = _currentStepIndex.value,
+                distanceToNextStepMeters = _distanceToNextStepMeters.value,
+                remainingRouteMeters = _remainingRouteMeters.value,
+                remainingRouteSeconds = _remainingRouteSeconds.value,
+                currentLat = t.latitude,
+                currentLng = t.longitude,
+                headingDeg = t.heading,
+                speedKmh = t.speedKmh,
+                speedLimitKmh = roadSpeed?.limitKmh ?: 50,
+                roadName = roadSpeed?.roadName.orEmpty()
+            )
+        }
     }
 
     fun toggleKtvisLayer() {
         val next = !_ktvisEnabled.value
         _ktvisEnabled.value = next
-        if (next && _ktvisAlerts.value.isEmpty() && _ktvisSectors.value.isEmpty()) {
+        if (next && _rawKtvisAlerts.value.isEmpty() && _ktvisSectors.value.isEmpty()) {
             refreshKtvisData(showToast = true)
         } else {
             _snackbarMessage.value = if (next) {
-                "KTVIS oficialūs matuokliai įjungti (${_ktvisAlerts.value.size} rad. / ${_ktvisSectors.value.size} sekt.)"
+                "KTVIS oficialūs matuokliai įjungti (${ktvisAlerts.value.size} rad. / ${ktvisSectors.value.size} sekt.)"
             } else {
                 "KTVIS oficialūs matuokliai paslėpti"
             }
@@ -359,7 +483,7 @@ class TrasaViewModel(
             val result = KtvisRadarClient.fetchOfficialRadarsAndSectors()
             _ktvisLoading.value = false
             if (result.radars.isNotEmpty() || result.sectors.isNotEmpty()) {
-                _ktvisAlerts.value = result.radars
+                _rawKtvisAlerts.value = result.radars
                 _ktvisSectors.value = result.sectors
                 if (showToast) {
                     _snackbarMessage.value =
@@ -385,15 +509,18 @@ class TrasaViewModel(
         }
     }
 
-    // --- Drive Mode & Turn-by-Turn Navigation ---
+    // --- Drive Mode, Waze-Style Alternative Routes, Intermediate Stop & Turn-by-Turn Navigation ---
 
     fun startFreeDrive() {
         _destinationPin.value = null
+        _routeStopPin.value = null
         _activeRoute.value = null
+        _alternativeRoutes.value = emptyList()
         _driveMode.value = DriveMode.FREE_DRIVE
         val t = _telemetry.value
         focusMapOn(t.latitude, t.longitude)
         refreshAutoSpeedLimitIfNeeded(t.latitude, t.longitude, force = true)
+        syncBridgeNavigationState()
         viewModelScope.launch { syncMyLocationToCloud(force = true) }
     }
 
@@ -426,34 +553,98 @@ class TrasaViewModel(
         startRouteToPoint(pin.lat, pin.lng, pin.label)
     }
 
-    fun startRouteToPoint(lat: Double, lng: Double, label: String) {
+    fun startRouteToPoint(
+        lat: Double,
+        lng: Double,
+        label: String,
+        stopPin: DestinationPin? = null
+    ) {
         if (_routeLoading.value) return
         val t = _telemetry.value
         viewModelScope.launch {
             _routeLoading.value = true
-            val result = OsrmRoutingClient.fetchDrivingRoute(
+            val result = OsrmRoutingClient.fetchDrivingRoutes(
                 startLat = t.latitude,
                 startLng = t.longitude,
                 endLat = lat,
                 endLng = lng,
-                destinationLabel = label
+                destinationLabel = label,
+                stopPin = stopPin
             )
             _routeLoading.value = false
-            result.onSuccess { route ->
-                _activeRoute.value = route
+            result.onSuccess { routes ->
+                val primary = routes.first()
+                _activeRoute.value = primary
+                _alternativeRoutes.value = routes.drop(1)
+                _routeStopPin.value = stopPin
                 _destinationPin.value = null
-                _currentStepIndex.value = if (route.steps.size > 1) 1 else 0
-                _remainingRouteMeters.value = route.totalDistanceMeters
-                _remainingRouteSeconds.value = route.totalDurationSeconds
-                _distanceToNextStepMeters.value = route.steps.firstOrNull()?.distanceMeters ?: route.totalDistanceMeters
+                _currentStepIndex.value = if (primary.steps.size > 1) 1 else 0
+                _remainingRouteMeters.value = primary.totalDistanceMeters
+                _remainingRouteSeconds.value = primary.totalDurationSeconds
+                _distanceToNextStepMeters.value = primary.steps.firstOrNull()?.distanceMeters ?: primary.totalDistanceMeters
                 _driveMode.value = DriveMode.ROUTE_NAVIGATION
                 focusMapOn(t.latitude, t.longitude)
                 refreshAutoSpeedLimitIfNeeded(t.latitude, t.longitude, force = true)
+                syncBridgeNavigationState()
                 syncMyLocationToCloud(force = true)
             }.onFailure { err ->
                 _snackbarMessage.value = err.localizedMessage ?: "Nepavyko apskaičiuoti maršruto"
             }
         }
+    }
+
+    fun selectAlternativeRoute(selected: NavigationRoute) {
+        val current = _activeRoute.value ?: return
+        val currentAlts = _alternativeRoutes.value
+        if (selected == current) return
+        val updatedAlts = (listOf(current) + currentAlts.filter { it != selected }).distinctBy {
+            "${it.totalDistanceMeters.roundToInt()}_${it.totalDurationSeconds.roundToInt()}_${it.summaryRoadLabel}"
+        }
+        _activeRoute.value = selected
+        _alternativeRoutes.value = updatedAlts
+        _currentStepIndex.value = if (selected.steps.size > 1) 1 else 0
+        _remainingRouteMeters.value = selected.totalDistanceMeters
+        _remainingRouteSeconds.value = selected.totalDurationSeconds
+        _distanceToNextStepMeters.value = selected.steps.firstOrNull()?.distanceMeters ?: selected.totalDistanceMeters
+        _snackbarMessage.value = if (selected.summaryRoadLabel.isNotBlank()) {
+            "Pasirinktas maršrutas per ${selected.summaryRoadLabel}"
+        } else {
+            "Pasirinktas alternatyvus maršrutas"
+        }
+        syncBridgeNavigationState()
+    }
+
+    fun addStopToActiveRoute(stopLat: Double, stopLng: Double, stopLabel: String) {
+        val currentRoute = _activeRoute.value
+        if (currentRoute != null) {
+            val stop = DestinationPin(
+                lat = stopLat,
+                lng = stopLng,
+                label = stopLabel.ifBlank { "Stotelė" },
+                isLoadingLabel = false
+            )
+            startRouteToPoint(
+                lat = currentRoute.destinationLat,
+                lng = currentRoute.destinationLng,
+                label = currentRoute.destinationLabel,
+                stopPin = stop
+            )
+            _snackbarMessage.value = "Pridėta stotelė: ${stop.label}"
+        } else {
+            startRouteToPoint(stopLat, stopLng, stopLabel)
+        }
+    }
+
+    fun removeStopFromActiveRoute() {
+        val currentRoute = _activeRoute.value ?: return
+        _routeStopPin.value = null
+        startRouteToPoint(
+            lat = currentRoute.destinationLat,
+            lng = currentRoute.destinationLng,
+            label = currentRoute.destinationLabel,
+            stopPin = null
+        )
+        _snackbarMessage.value = "Tarpinė stotelė pašalinta"
     }
 
     fun exitDriveMode() {
@@ -462,11 +653,14 @@ class TrasaViewModel(
         offRouteStrikeCount = 0
         _driveMode.value = DriveMode.IDLE
         _activeRoute.value = null
+        _alternativeRoutes.value = emptyList()
+        _routeStopPin.value = null
         _destinationPin.value = null
         _currentStepIndex.value = 0
         _remainingRouteMeters.value = 0.0
         _remainingRouteSeconds.value = 0.0
         _distanceToNextStepMeters.value = 0.0
+        syncBridgeNavigationState()
     }
 
     // --- Top Navigation Address Search (Nominatim Lithuania) ---
@@ -482,7 +676,7 @@ class TrasaViewModel(
         }
         addressSearchJob = viewModelScope.launch {
             _addressSearching.value = true
-            delay(350L)
+            delay(300L)
             val results = OsrmRoutingClient.searchAddressLithuania(cleaned)
             _addressSuggestions.value = results
             _addressSearching.value = false
@@ -529,38 +723,43 @@ class TrasaViewModel(
         rerouteJob?.cancel()
         rerouteJob = viewModelScope.launch {
             _isRerouting.value = true
-            val res = OsrmRoutingClient.fetchDrivingRoute(
+            syncBridgeNavigationState()
+            val res = OsrmRoutingClient.fetchDrivingRoutes(
                 startLat = currentLat,
                 startLng = currentLng,
                 endLat = currentRoute.destinationLat,
                 endLng = currentRoute.destinationLng,
-                destinationLabel = currentRoute.destinationLabel
+                destinationLabel = currentRoute.destinationLabel,
+                stopPin = _routeStopPin.value
             )
             _isRerouting.value = false
-            res.onSuccess { newRoute ->
+            res.onSuccess { newRoutes ->
+                val newRoute = newRoutes.first()
                 if (_driveMode.value == DriveMode.ROUTE_NAVIGATION) {
                     _activeRoute.value = newRoute
+                    _alternativeRoutes.value = newRoutes.drop(1)
                     _currentStepIndex.value = if (newRoute.steps.size > 1) 1 else 0
                     _remainingRouteMeters.value = newRoute.totalDistanceMeters
                     _remainingRouteSeconds.value = newRoute.totalDurationSeconds
                     _distanceToNextStepMeters.value = newRoute.steps.firstOrNull()?.distanceMeters ?: newRoute.totalDistanceMeters
                 }
             }
+            syncBridgeNavigationState()
         }
     }
 
     private fun scheduleFreeDriveRoadSnap(rawLat: Double, rawLng: Double, nowMs: Long) {
-        if (nowMs - lastFreeDriveSnapMs < 1600L) return
+        if (nowMs - lastFreeDriveSnapMs < 1400L) return
         lastFreeDriveSnapMs = nowMs
         freeDriveSnapJob?.cancel()
         freeDriveSnapJob = viewModelScope.launch {
-            val snapped = OsrmRoutingClient.snapToNearestRoad(rawLat, rawLng, maxSnapMeters = 35.0)
+            val snapped = OsrmRoutingClient.snapToNearestRoad(rawLat, rawLng, maxSnapMeters = 36.0)
             if (snapped != null) {
                 lastFreeDriveSnapRawLat = rawLat
                 lastFreeDriveSnapRawLng = rawLng
                 lastFreeDriveSnapDeltaLat = snapped.first - rawLat
                 lastFreeDriveSnapDeltaLng = snapped.second - rawLng
-                lastFreeDriveSnapValidUntilMs = System.currentTimeMillis() + 3000L
+                lastFreeDriveSnapValidUntilMs = System.currentTimeMillis() + 3500L
             } else {
                 lastFreeDriveSnapDeltaLat = 0.0
                 lastFreeDriveSnapDeltaLng = 0.0
@@ -676,25 +875,52 @@ class TrasaViewModel(
     }
 
     fun togglePoiTypes(types: Set<AutomotivePoiType>) {
+        var becameNonEmpty = false
         _enabledPoiTypes.update { current ->
-            if (types.all { it in current }) current - types else current + types
+            val next = if (types.all { it in current }) current - types else current + types
+            becameNonEmpty = next.isNotEmpty()
+            next
+        }
+        if (becameNonEmpty) {
+            val t = _telemetry.value
+            val cLat = if (!lastPoiCenterLat.isNaN()) lastPoiCenterLat else t.latitude
+            val cLng = if (!lastPoiCenterLng.isNaN()) lastPoiCenterLng else t.longitude
+            forceLoadPoisAround(cLat, cLng)
         }
     }
 
-    fun loadPoisForViewport(south: Double, west: Double, north: Double, east: Double, zoom: Float) {
-        if (_enabledPoiTypes.value.isEmpty() || zoom < 10.5f) return
+    private fun forceLoadPoisAround(lat: Double, lng: Double) {
+        loadPoisForViewport(
+            south = lat - 0.032,
+            west = lng - 0.048,
+            north = lat + 0.032,
+            east = lng + 0.048,
+            zoom = 13.5f,
+            force = true
+        )
+    }
+
+    fun loadPoisForViewport(
+        south: Double,
+        west: Double,
+        north: Double,
+        east: Double,
+        zoom: Float,
+        force: Boolean = false
+    ) {
+        if (_enabledPoiTypes.value.isEmpty() || zoom < 9.0f) return
         val centerLat = (south + north) / 2.0
         val centerLng = (west + east) / 2.0
         val now = System.currentTimeMillis()
-        if (!lastPoiCenterLat.isNaN() && !lastPoiCenterLng.isNaN()) {
+        if (!force && !lastPoiCenterLat.isNaN() && !lastPoiCenterLng.isNaN()) {
             val moved = SectorSpeedEngine.haversineMeters(lastPoiCenterLat, lastPoiCenterLng, centerLat, centerLng)
-            if (moved < 1200.0 && now - lastPoiFetchMs < 180_000L && _automotivePois.value.isNotEmpty()) {
+            if (moved < 350.0 && now - lastPoiFetchMs < 35_000L && _automotivePois.value.isNotEmpty()) {
                 return
             }
         }
         poiFetchJob?.cancel()
         poiFetchJob = viewModelScope.launch {
-            delay(450L) // debounce pan/zoom
+            if (!force) delay(150L) // fast debounce for pan/zoom
             _poisLoading.value = true
             val res = OsmRoadDataClient.fetchAutomotivePois(south, west, north, east)
             _poisLoading.value = false
@@ -707,8 +933,8 @@ class TrasaViewModel(
                         val merged = LinkedHashMap<String, AutomotivePoi>(existing.size + fetched.size)
                         existing.forEach { merged[it.id] = it }
                         fetched.forEach { merged[it.id] = it }
-                        if (merged.size > 450) {
-                            merged.values.toList().takeLast(450)
+                        if (merged.size > 500) {
+                            merged.values.toList().takeLast(500)
                         } else {
                             merged.values.toList()
                         }
@@ -719,10 +945,17 @@ class TrasaViewModel(
     }
 
     private fun refreshAutoSpeedLimitIfNeeded(lat: Double, lng: Double, force: Boolean = false) {
+        // First synchronously resolve from cached road geometry (0 ms latency!)
+        val (_, cachedSpeed) = OsmRoadDataClient.snapAndResolveSpeedFromCache(lat, lng)
+        if (cachedSpeed != null) {
+            _osmAutoRoadSpeed.value = cachedSpeed
+        }
+
         val now = System.currentTimeMillis()
         if (!force && !lastSpeedLimitQueryLat.isNaN() && !lastSpeedLimitQueryLng.isNaN()) {
             val moved = SectorSpeedEngine.haversineMeters(lastSpeedLimitQueryLat, lastSpeedLimitQueryLng, lat, lng)
-            if (moved < 55.0 || now - lastSpeedLimitQueryMs < 6000L) return
+            // Only skip if BOTH moved < 20m AND < 3.5s elapsed since last Overpass query
+            if (moved < 20.0 && now - lastSpeedLimitQueryMs < 3500L) return
         }
         lastSpeedLimitQueryLat = lat
         lastSpeedLimitQueryLng = lng
@@ -731,13 +964,25 @@ class TrasaViewModel(
         speedLimitJob = viewModelScope.launch {
             val info = OsmRoadDataClient.fetchRoadSpeedLimit(lat, lng)
             if (info != null) {
-                _autoRoadSpeed.value = info
+                _osmAutoRoadSpeed.value = info
+                syncBridgeNavigationState()
             }
         }
     }
 
     private fun updateActiveRouteProgress(lat: Double, lng: Double, speedMps: Double) {
         val route = _activeRoute.value ?: return
+
+        // Check if intermediate stop has been reached
+        val stop = _routeStopPin.value
+        if (stop != null) {
+            val distToStop = SectorSpeedEngine.haversineMeters(lat, lng, stop.latitude, stop.longitude)
+            if (distToStop <= 45.0) {
+                _routeStopPin.value = null
+                _snackbarMessage.value = "Pasiekta tarpinė stotelė: ${stop.label}"
+            }
+        }
+
         val distToDest = SectorSpeedEngine.haversineMeters(lat, lng, route.destinationLat, route.destinationLng)
         if (distToDest <= 38.0) {
             _snackbarMessage.value = "Atvykote: ${route.destinationLabel}"
@@ -799,10 +1044,11 @@ class TrasaViewModel(
             return
         }
 
-        // 2. Road Snapping ("prilipdymas prie kelio") + Automatic Off-Route Recalculation
+        // 2. Always-on Road Snapping ("prilipdymas prie kelio") + Automatic Off-Route Recalculation
         var resolvedLat = sample.latitude
         var resolvedLng = sample.longitude
-        var resolvedHeading = sample.heading
+        var snappedRoadBearingDeg: Double? = null
+        var isBidirectionalRoadSegment = true
 
         val route = _activeRoute.value
         if (route != null && route.points.size >= 2) {
@@ -815,14 +1061,9 @@ class TrasaViewModel(
             if (snap != null) {
                 resolvedLat = snap.snappedLat
                 resolvedLng = snap.snappedLng
+                snappedRoadBearingDeg = snap.segmentBearingDeg
+                isBidirectionalRoadSegment = false // active route polyline is strictly directed forward!
                 offRouteStrikeCount = 0
-                // Gently align heading to road segment tangent when driving forward along route
-                if (sample.speedKmh >= 8 &&
-                    RoadSnapper.absAngleDiffDeg(sample.heading, snap.segmentBearingDeg) <= 65.0
-                ) {
-                    val diff = RoadSnapper.shortestAngleDiffDeg(sample.heading, snap.segmentBearingDeg)
-                    resolvedHeading = ((sample.heading + diff * 0.65) % 360.0 + 360.0) % 360.0
-                }
             } else {
                 val distOffRoute = RoadSnapper.distanceToPolylineMeters(
                     sample.latitude,
@@ -841,54 +1082,83 @@ class TrasaViewModel(
                     offRouteStrikeCount = 0
                 }
             }
-        } else if (sample.speedKmh >= 6) {
-            // Free-drive road snapping via lightweight throttled OSRM nearest API (clamped <= 35m)
-            scheduleFreeDriveRoadSnap(sample.latitude, sample.longitude, nowMs)
-            if (nowMs <= lastFreeDriveSnapValidUntilMs && !lastFreeDriveSnapRawLat.isNaN()) {
+        } else {
+            // Free-drive / Idle mode road snapping (works even when no route is set and at all speeds!)
+            val (cachedSnap, cachedSpeed) = OsmRoadDataClient.snapAndResolveSpeedFromCache(
+                lat = sample.latitude,
+                lng = sample.longitude,
+                maxSnapMeters = 36.0
+            )
+            if (cachedSpeed != null) {
+                _osmAutoRoadSpeed.value = cachedSpeed
+            }
+            if (cachedSnap != null) {
+                resolvedLat = cachedSnap.lat
+                resolvedLng = cachedSnap.lng
+                snappedRoadBearingDeg = cachedSnap.segmentBearingDeg
+                isBidirectionalRoadSegment = true
+            } else if (nowMs <= lastFreeDriveSnapValidUntilMs && !lastFreeDriveSnapRawLat.isNaN()) {
                 val movedSinceAnchor = SectorSpeedEngine.haversineMeters(
                     lastFreeDriveSnapRawLat,
                     lastFreeDriveSnapRawLng,
                     sample.latitude,
                     sample.longitude
                 )
-                if (movedSinceAnchor <= 45.0) {
+                if (movedSinceAnchor <= 48.0) {
                     resolvedLat = (sample.latitude + lastFreeDriveSnapDeltaLat).coerceIn(-85.0, 85.0)
                     resolvedLng = (sample.longitude + lastFreeDriveSnapDeltaLng).coerceIn(-180.0, 180.0)
                 }
             }
+            scheduleFreeDriveRoadSnap(sample.latitude, sample.longitude, nowMs)
         }
 
+        // 3. Automatic Spot Check-in ("aš spote" kai lokacija yra netoliese)
         val currentMeets = meets.value
-        val nearbySpot = currentMeets.firstOrNull { meet ->
-            SectorSpeedEngine.haversineMeters(resolvedLat, resolvedLng, meet.latitude, meet.longitude) <= 150.0
-        }?.spotName ?: ""
-
-        // Fuse GPS course-over-ground with device compass azimuth:
-        // - < 5 km/h: 100% compass azimuth (if available) so map orients immediately as you turn the car/phone
-        // - 5..20 km/h: smooth blend from compass (75% -> 20%) to GPS movement heading (25% -> 80%)
-        // - > 20 km/h: 85% road-snapped GPS course + 15% compass for crisp cornering response
-        val compassDeg = prevTelemetry.compassHeadingDeg
-        val fusedHeading = if (!compassDeg.isNaN()) {
-            when {
-                sample.speedKmh < 5 -> compassDeg
-                sample.speedKmh < 20 -> {
-                    val gpsWeight = ((sample.speedKmh - 5) / 15.0).coerceIn(0.25, 0.82)
-                    val deltaToGps = RoadSnapper.shortestAngleDiffDeg(compassDeg, resolvedHeading)
-                    ((compassDeg + deltaToGps * gpsWeight) % 360.0 + 360.0) % 360.0
+        val nearbyMeet = currentMeets.firstOrNull { meet ->
+            SectorSpeedEngine.haversineMeters(resolvedLat, resolvedLng, meet.latitude, meet.longitude) <= 180.0
+        }
+        if (nearbyMeet != null) {
+            if (autoCheckedInMeetId != nearbyMeet.id ||
+                (currentUserId !in nearbyMeet.checkedInUids && nowMs - lastMeetCheckInSyncMs >= 10_000L)
+            ) {
+                autoCheckedInMeetId = nearbyMeet.id
+                lastMeetCheckInSyncMs = nowMs
+                viewModelScope.launch {
+                    repository.ensureMeetCheckIn(nearbyMeet, shouldBeCheckedIn = true)
                 }
-                else -> {
-                    val deltaToCompass = RoadSnapper.shortestAngleDiffDeg(resolvedHeading, compassDeg)
-                    // Only blend compass at high speed if it roughly agrees with road direction (within 45°)
-                    if (kotlin.math.abs(deltaToCompass) <= 45.0) {
-                        ((resolvedHeading + deltaToCompass * 0.16) % 360.0 + 360.0) % 360.0
-                    } else {
-                        resolvedHeading
+            }
+        } else if (autoCheckedInMeetId != null) {
+            val prevMeet = currentMeets.firstOrNull { it.id == autoCheckedInMeetId }
+            val distFromPrev = if (prevMeet != null) {
+                SectorSpeedEngine.haversineMeters(resolvedLat, resolvedLng, prevMeet.latitude, prevMeet.longitude)
+            } else {
+                999.0
+            }
+            if (distFromPrev > 240.0) {
+                autoCheckedInMeetId = null
+                lastMeetCheckInSyncMs = nowMs
+                if (prevMeet != null) {
+                    viewModelScope.launch {
+                        repository.ensureMeetCheckIn(prevMeet, shouldBeCheckedIn = false)
                     }
                 }
             }
-        } else {
-            resolvedHeading
         }
+        val resolvedSpotName = nearbyMeet?.spotName ?: ""
+
+        // 4. Trajectory-Based Direction Prediction (prevents map spinning on GPS/compass inaccuracies)
+        val fusedHeading = RoadSnapper.predictDrivingHeadingDeg(
+            history = trajectoryHistory,
+            currentLat = resolvedLat,
+            currentLng = resolvedLng,
+            currentTimestampMs = nowMs,
+            rawGpsHeadingDeg = sample.heading,
+            speedKmh = sample.speedKmh,
+            previousHeadingDeg = prevTelemetry.heading,
+            roadSegmentBearingDeg = snappedRoadBearingDeg,
+            isBidirectionalRoadSegment = isBidirectionalRoadSegment
+        )
+        val resolvedHeading = fusedHeading
 
         _telemetry.update { prev ->
             prev.copy(
@@ -899,15 +1169,27 @@ class TrasaViewModel(
                 heading = fusedHeading,
                 lastFixTimestampMs = nowMs,
                 hasGpsFix = true,
-                manualSpotName = if (prev.manualSpotName.isNotBlank()) prev.manualSpotName else nearbySpot
+                manualSpotName = when {
+                    resolvedSpotName.isNotBlank() -> resolvedSpotName
+                    autoCheckedInMeetId == null && currentMeets.any { it.spotName == prev.manualSpotName } -> ""
+                    else -> prev.manualSpotName
+                }
             )
         }
 
+        // If this is the first real GPS fix, immediately load POIs around the real coordinates
+        if (!prevTelemetry.hasGpsFix || _automotivePois.value.isEmpty()) {
+            forceLoadPoisAround(resolvedLat, resolvedLng)
+        }
+
         // Query automatic road speed limit from openmap.lt / OSM maxspeed tags
-        refreshAutoSpeedLimitIfNeeded(resolvedLat, resolvedLng, force = _autoRoadSpeed.value == null)
+        refreshAutoSpeedLimitIfNeeded(resolvedLat, resolvedLng, force = _osmAutoRoadSpeed.value == null)
 
         // Advance active OSRM turn-by-turn route if navigating
         updateActiveRouteProgress(resolvedLat, resolvedLng, sample.speedMps)
+
+        // Sync state to NavigationStateBridge (Android Auto + Foreground Service)
+        syncBridgeNavigationState()
 
         // Evaluate Waze-style upcoming road alerts (auto-shows ahead, auto-dismisses after passing)
         evaluateUpcomingRoadAlerts(
@@ -956,27 +1238,21 @@ class TrasaViewModel(
     }
 
     /**
-     * Updates live compass heading from device sensors so Drive Mode rotates smoothly
-     * even when stationary, turning at an intersection, or moving slowly.
+     * Records device compass azimuth without letting in-car magnetometer noise spin the map camera.
+     * Only gently nudges initial orientation before the first driving trajectory is established.
      */
     fun onCompassHeading(azimuthDeg: Double) {
         val cleanAzimuth = ((azimuthDeg % 360.0) + 360.0) % 360.0
         _telemetry.update { prev ->
-            val updatedHeading = when {
-                prev.speedKmh < 5 -> cleanAzimuth
-                prev.speedKmh < 18 -> {
-                    val compassWeight = (1.0 - ((prev.speedKmh - 5) / 13.0)).coerceIn(0.18, 0.75)
-                    val delta = RoadSnapper.shortestAngleDiffDeg(prev.heading, cleanAzimuth)
-                    ((prev.heading + delta * (compassWeight * 0.35)) % 360.0 + 360.0) % 360.0
+            val updatedHeading = if (!prev.hasGpsFix && trajectoryHistory.size < 2) {
+                val delta = RoadSnapper.shortestAngleDiffDeg(prev.heading, cleanAzimuth)
+                if (kotlin.math.abs(delta) > 6.0) {
+                    ((prev.heading + delta * 0.12) % 360.0 + 360.0) % 360.0
+                } else {
+                    prev.heading
                 }
-                else -> {
-                    val delta = RoadSnapper.shortestAngleDiffDeg(prev.heading, cleanAzimuth)
-                    if (kotlin.math.abs(delta) <= 40.0) {
-                        ((prev.heading + delta * 0.08) % 360.0 + 360.0) % 360.0
-                    } else {
-                        prev.heading
-                    }
-                }
+            } else {
+                prev.heading
             }
             prev.copy(
                 compassHeadingDeg = cleanAzimuth,
@@ -1017,15 +1293,31 @@ class TrasaViewModel(
         val minInterval = if (t.speedKmh >= 5 || _driveMode.value != DriveMode.IDLE) 1400L else 4500L
         if (!force && now - lastPublishMs < minInterval) return
         lastPublishMs = now
-        val activeSpot = t.manualSpotName.trim()
-        val status = when {
-            activeSpot.isNotBlank() -> PresenceStatus.AT_SPOT
-            t.speedKmh >= 5 || _driveMode.value != DriveMode.IDLE -> PresenceStatus.DRIVING
-            else -> PresenceStatus.GARAGE
-        }
+
         val profile = profileOverride ?: myProfile.value
         val activeCar = carOverride ?: myCars.value.firstOrNull { it.activeCar } ?: myCars.value.firstOrNull()
         val friends = friendsOverride ?: acceptedFriendUids.value
+
+        val nearbyMeet = meets.value.firstOrNull { meet ->
+            SectorSpeedEngine.haversineMeters(t.latitude, t.longitude, meet.latitude, meet.longitude) <= 180.0
+        }
+        val activeSpot = t.manualSpotName.trim().ifBlank { nearbyMeet?.spotName.orEmpty() }
+
+        val isAtGarage = profile?.garageLat != null && profile.garageLng != null &&
+            t.speedKmh < 12 &&
+            SectorSpeedEngine.haversineMeters(t.latitude, t.longitude, profile.garageLat, profile.garageLng) <= 140.0
+
+        val isAtHome = profile?.homeLat != null && profile.homeLng != null &&
+            t.speedKmh < 12 &&
+            SectorSpeedEngine.haversineMeters(t.latitude, t.longitude, profile.homeLat, profile.homeLng) <= 140.0
+
+        val (status, resolvedSpotLabel) = when {
+            activeSpot.isNotBlank() -> PresenceStatus.AT_SPOT to activeSpot
+            isAtGarage -> PresenceStatus.GARAGE to "Garaže"
+            isAtHome -> PresenceStatus.HOME to "Namuose"
+            t.speedKmh >= 5 || _driveMode.value != DriveMode.IDLE -> PresenceStatus.DRIVING to ""
+            else -> PresenceStatus.GARAGE to ""
+        }
 
         repository.publishLocation(
             profile = profile,
@@ -1035,7 +1327,7 @@ class TrasaViewModel(
             speedKmh = t.speedKmh,
             heading = t.heading,
             presenceStatus = status,
-            spotName = activeSpot,
+            spotName = resolvedSpotLabel,
             sharingActive = t.sharingActive,
             acceptedFriendUids = friends
         )
@@ -1176,13 +1468,38 @@ class TrasaViewModel(
 
     // --- Garage & Profile ---
 
-    fun updateProfile(displayName: String, handle: String, bio: String, avatarBase64: String?) {
+    fun updateProfile(
+        displayName: String,
+        handle: String,
+        bio: String,
+        avatarBase64: String?,
+        homeLat: Double? = null,
+        homeLng: Double? = null,
+        homeAddress: String = "",
+        garageLat: Double? = null,
+        garageLng: Double? = null,
+        garageAddress: String = ""
+    ) {
         viewModelScope.launch {
-            val res = repository.updateUserProfile(displayName, handle, bio, avatarBase64)
+            val res = repository.updateUserProfile(
+                displayName = displayName,
+                handle = handle,
+                bio = bio,
+                avatarBase64 = avatarBase64,
+                homeLat = homeLat,
+                homeLng = homeLng,
+                homeAddress = homeAddress,
+                garageLat = garageLat,
+                garageLng = garageLng,
+                garageAddress = garageAddress
+            )
             _snackbarMessage.value = if (res.isSuccess) {
-                "Profilis atnaujintas"
+                "Profilis ir namų / garažo lokacijos išsaugotos"
             } else {
                 res.exceptionOrNull()?.localizedMessage ?: "Nepavyko atnaujinti profilio"
+            }
+            if (res.isSuccess) {
+                syncMyLocationToCloud(force = true)
             }
         }
     }
@@ -1369,7 +1686,10 @@ class TrasaViewModel(
         caption: String,
         carId: String,
         carLabel: String,
-        visibility: PostVisibility
+        visibility: PostVisibility,
+        taggedDriverUids: List<String> = emptyList(),
+        taggedDriverLabels: List<String> = emptyList(),
+        taggedCarLabels: List<String> = emptyList()
     ) {
         viewModelScope.launch {
             val res = repository.createPost(
@@ -1377,6 +1697,9 @@ class TrasaViewModel(
                 caption = caption,
                 carId = carId,
                 carLabel = carLabel,
+                taggedDriverUids = taggedDriverUids,
+                taggedDriverLabels = taggedDriverLabels,
+                taggedCarLabels = taggedCarLabels,
                 visibility = visibility,
                 acceptedFriendUids = acceptedFriendUids.value,
                 profile = myProfile.value
@@ -1480,6 +1803,98 @@ class TrasaViewModel(
                 "Atstatytas originalus KTVIS greitis (${sector.originalKtvisLimitKmh} km/h)"
             } else {
                 res.exceptionOrNull()?.localizedMessage ?: "Nepavyko atstatyti greičio"
+            }
+        }
+    }
+
+    fun adminDeleteKtvisSector(sector: SpeedSector) {
+        viewModelScope.launch {
+            if (SectorSpeedEngine.activeSector.value?.sector?.id == sector.id) {
+                SectorSpeedEngine.cancelActiveSector()
+            }
+            val res = repository.setKtvisSpeedOverride(
+                rawSectorId = sector.id,
+                sectorName = sector.name,
+                speedLimitKmh = sector.speedLimitKmh.coerceIn(20, 150),
+                hidden = true
+            )
+            _snackbarMessage.value = if (res.isSuccess) {
+                "KTVIS sektorius pašalintas iš žemėlapio: ${sector.name.take(30)}"
+            } else {
+                res.exceptionOrNull()?.localizedMessage ?: "Nepavyko pašalinti KTVIS sektoriaus"
+            }
+        }
+    }
+
+    fun adminDeleteKtvisRadar(radar: RoadAlert) {
+        viewModelScope.launch {
+            val res = repository.setKtvisRadarHidden(
+                rawRadarId = radar.id,
+                radarName = radar.note.ifBlank { "KTVIS stacionarus radaras" },
+                hidden = true
+            )
+            _snackbarMessage.value = if (res.isSuccess) {
+                "KTVIS radaras pašalintas iš žemėlapio"
+            } else {
+                res.exceptionOrNull()?.localizedMessage ?: "Nepavyko pašalinti KTVIS radaro"
+            }
+        }
+    }
+
+    fun adminResyncKtvisFromScratch() {
+        if (_ktvisLoading.value) return
+        viewModelScope.launch {
+            _ktvisLoading.value = true
+            val clearRes = repository.resetAllHiddenKtvisItems(ktvisOverrides.value.values)
+            val result = KtvisRadarClient.fetchOfficialRadarsAndSectors()
+            _ktvisLoading.value = false
+            if (result.radars.isNotEmpty() || result.sectors.isNotEmpty()) {
+                _rawKtvisAlerts.value = result.radars
+                _ktvisSectors.value = result.sectors
+                val restoredCount = clearRes.getOrDefault(0)
+                _snackbarMessage.value =
+                    "KTVIS sinchronizuota iš naujo: ${result.radars.size} rad., ${result.sectors.size} sekt. (atstatyta: $restoredCount)"
+            } else if (result.errorMessage != null) {
+                _snackbarMessage.value = result.errorMessage
+            }
+        }
+    }
+
+    fun adminSaveRoadSpeedLimit(
+        existingId: String?,
+        roadName: String,
+        latitude: Double,
+        longitude: Double,
+        radiusMeters: Int,
+        speedLimitKmh: Int
+    ) {
+        viewModelScope.launch {
+            val res = repository.saveAdminRoadSpeedLimit(
+                rawRoadId = existingId,
+                roadName = roadName,
+                latitude = latitude,
+                longitude = longitude,
+                radiusMeters = radiusMeters,
+                speedLimitKmh = speedLimitKmh
+            )
+            _snackbarMessage.value = if (res.isSuccess) {
+                "Kelio greičio limitas išsaugotas: $roadName ($speedLimitKmh km/h)"
+            } else {
+                res.exceptionOrNull()?.localizedMessage ?: "Nepavyko išsaugoti kelio greičio limito"
+            }
+            if (res.isSuccess) {
+                syncBridgeNavigationState()
+            }
+        }
+    }
+
+    fun adminDeleteRoadSpeedLimit(overrideId: String) {
+        viewModelScope.launch {
+            val res = repository.deleteKtvisSpeedOverride(overrideId)
+            _snackbarMessage.value = if (res.isSuccess) {
+                "Kelio greičio limitas pašalintas"
+            } else {
+                res.exceptionOrNull()?.localizedMessage ?: "Nepavyko pašalinti kelio greičio limito"
             }
         }
     }

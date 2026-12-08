@@ -35,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -291,6 +292,25 @@ fun CompletedSectorResultCard(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val autoDismissMs = 8000L
+    var remainingProgress by androidx.compose.runtime.remember(result) {
+        androidx.compose.runtime.mutableFloatStateOf(1f)
+    }
+
+    androidx.compose.runtime.LaunchedEffect(result) {
+        val startMs = System.currentTimeMillis()
+        while (true) {
+            val elapsed = System.currentTimeMillis() - startMs
+            val fraction = (1f - (elapsed.toFloat() / autoDismissMs.toFloat())).coerceIn(0f, 1f)
+            remainingProgress = fraction
+            if (elapsed >= autoDismissMs) {
+                onDismiss()
+                break
+            }
+            kotlinx.coroutines.delay(40L)
+        }
+    }
+
     val infinite = rememberInfiniteTransition(label = "resultFlash")
     val flashColor by infinite.animateColor(
         initialValue = RadarCrimson,
@@ -359,14 +379,42 @@ fun CompletedSectorResultCard(
                 color = TextPrimary
             )
             Spacer(Modifier.height(14.dp))
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = AsphaltBlack),
+
+            // "Supratau" button with integrated auto-dismiss loading bar
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("dismiss_sector_result_button")
+                    .clip(RoundedCornerShape(16.dp))
             ) {
-                Text("Supratau", fontWeight = FontWeight.Bold)
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accent.copy(alpha = 0.24f),
+                        contentColor = TextPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .border(1.5.dp, accent, RoundedCornerShape(16.dp))
+                        .testTag("dismiss_sector_result_button")
+                ) {
+                    Text(
+                        text = "Supratau",
+                        fontWeight = FontWeight.ExtraBold,
+                        color = TextPrimary
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { remainingProgress },
+                    color = accent,
+                    trackColor = Color.Transparent,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .testTag("sector_result_autodismiss_progress")
+                )
             }
         }
     }

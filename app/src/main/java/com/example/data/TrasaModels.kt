@@ -56,7 +56,8 @@ enum class CarBodyStyle(val labelLt: String) {
 enum class PresenceStatus(val labelLt: String) {
     DRIVING("Kelyje"),
     AT_SPOT("Spote"),
-    GARAGE("Garaže");
+    GARAGE("Garaže"),
+    HOME("Namuose");
 
     companion object {
         fun fromRaw(raw: String?): PresenceStatus =
@@ -94,6 +95,12 @@ data class UserProfile(
     val activeCarPowerKw: Int = 0,
     val activeCarColorHex: String = "#CCFF00",
     val discoverable: Boolean = true,
+    val homeLat: Double? = null,
+    val homeLng: Double? = null,
+    val homeAddress: String = "",
+    val garageLat: Double? = null,
+    val garageLng: Double? = null,
+    val garageAddress: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -147,7 +154,8 @@ data class DriverLocation(
     fun formattedStatusLt(): String = when (statusEnum()) {
         PresenceStatus.DRIVING -> "Kelyje • $speedKmh km/h"
         PresenceStatus.AT_SPOT -> if (spotName.isNotBlank()) "Spote • $spotName" else "Spote"
-        PresenceStatus.GARAGE -> "Garaže"
+        PresenceStatus.GARAGE -> if (spotName.isNotBlank()) "Garaže • $spotName" else "Garaže"
+        PresenceStatus.HOME -> if (spotName.isNotBlank()) "Namuose • $spotName" else "Namuose"
     }
 }
 
@@ -287,6 +295,9 @@ data class CarPost(
     val caption: String = "",
     val carId: String = "",
     val carLabel: String = "",
+    val taggedDriverUids: List<String> = emptyList(),
+    val taggedDriverLabels: List<String> = emptyList(),
+    val taggedCarLabels: List<String> = emptyList(),
     val visibility: String = PostVisibility.PUBLIC.name,
     val allowedViewerUids: List<String> = emptyList(),
     val likedUids: List<String> = emptyList(),
@@ -295,6 +306,21 @@ data class CarPost(
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun visibilityEnum(): PostVisibility = PostVisibility.fromRaw(visibility)
+
+    /**
+     * Parses taggedDriverLabels entries formatted as "uid|DisplayLabel" or plain "DisplayLabel".
+     */
+    fun parsedTaggedDrivers(): List<Pair<String?, String>> = taggedDriverLabels.mapNotNull { raw ->
+        val clean = raw.trim()
+        if (clean.isBlank()) return@mapNotNull null
+        if (clean.contains("|")) {
+            val uid = clean.substringBefore("|").trim().takeIf { it.isNotBlank() }
+            val label = clean.substringAfter("|").trim()
+            if (label.isNotBlank()) uid to label else null
+        } else {
+            null to clean
+        }
+    }
 }
 
 @Keep
@@ -367,7 +393,9 @@ data class NavigationRoute(
     val points: List<Pair<Double, Double>>,
     val totalDistanceMeters: Double,
     val totalDurationSeconds: Double,
-    val steps: List<RouteStep>
+    val steps: List<RouteStep>,
+    val summaryRoadLabel: String = "",
+    val stopPin: DestinationPin? = null
 )
 
 data class DestinationPin(
@@ -375,7 +403,10 @@ data class DestinationPin(
     val lng: Double,
     val label: String,
     val isLoadingLabel: Boolean = false
-)
+) {
+    val latitude: Double get() = lat
+    val longitude: Double get() = lng
+}
 
 data class AddressSearchResult(
     val displayName: String,
@@ -399,9 +430,16 @@ data class KtvisSpeedOverride(
     val sectorId: String = "",
     val sectorName: String = "",
     val speedLimitKmh: Int = 90,
+    val hidden: Boolean = false,
+    val overrideType: String = "SECTOR",
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val radiusMeters: Int = 200,
     val updatedByUid: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    val updatedAtMs: Long get() = updatedAt?.toDate()?.time ?: 0L
+}
 
 @Keep
 @IgnoreExtraProperties

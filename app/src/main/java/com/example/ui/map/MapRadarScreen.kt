@@ -101,6 +101,7 @@ import com.example.data.AutomotivePoiType
 import com.example.data.CarMeet
 import com.example.data.DriveMode
 import com.example.data.DriverLocation
+import com.example.data.NavigationRoute
 import com.example.data.RoadAlert
 import com.example.data.SectorAlertLevel
 import com.example.data.SpeedSector
@@ -145,13 +146,16 @@ fun MapRadarScreen(
 
     val driveMode by viewModel.driveMode.collectAsStateWithLifecycle()
     val destinationPin by viewModel.destinationPin.collectAsStateWithLifecycle()
+    val routeStopPin by viewModel.routeStopPin.collectAsStateWithLifecycle()
     val activeRoute by viewModel.activeRoute.collectAsStateWithLifecycle()
+    val alternativeRoutes by viewModel.alternativeRoutes.collectAsStateWithLifecycle()
     val currentStepIndex by viewModel.currentStepIndex.collectAsStateWithLifecycle()
     val remainingRouteMeters by viewModel.remainingRouteMeters.collectAsStateWithLifecycle()
     val remainingRouteSeconds by viewModel.remainingRouteSeconds.collectAsStateWithLifecycle()
     val distanceToNextStepMeters by viewModel.distanceToNextStepMeters.collectAsStateWithLifecycle()
     val routeLoading by viewModel.routeLoading.collectAsStateWithLifecycle()
     val isRerouting by viewModel.isRerouting.collectAsStateWithLifecycle()
+    val myProfile by viewModel.myProfile.collectAsStateWithLifecycle()
 
     val addressQuery by viewModel.addressQuery.collectAsStateWithLifecycle()
     val addressSuggestions by viewModel.addressSuggestions.collectAsStateWithLifecycle()
@@ -203,6 +207,34 @@ fun MapRadarScreen(
         else -> (14.80f - ((speedKmh - 110).coerceAtMost(70) / 70f) * 0.60f).coerceAtLeast(14.15f)
     }
 
+    fun targetZoomForDriving(
+        speedKmh: Int,
+        route: NavigationRoute?,
+        stepIdx: Int,
+        distToTurnMeters: Double
+    ): Float {
+        val baseSpeedZoom = targetZoomForSpeed(speedKmh)
+        if (route == null || route.steps.isEmpty()) return baseSpeedZoom
+        val step = route.steps.getOrNull(stepIdx)
+        val isTurnOrJunction = step == null || step.maneuverType != "depart"
+        if (!isTurnOrJunction || distToTurnMeters.isNaN() || distToTurnMeters > 380.0 || distToTurnMeters <= 0.0) {
+            return baseSpeedZoom
+        }
+        // Progressive Waze-style zoom-in as an intersection, turn, roundabout, or exit approaches
+        val turnZoom = when {
+            distToTurnMeters <= 75.0 -> 17.35f
+            distToTurnMeters <= 200.0 -> {
+                val t = ((200.0 - distToTurnMeters) / 125.0).toFloat().coerceIn(0f, 1f)
+                16.55f + t * 0.80f
+            }
+            else -> {
+                val t = ((380.0 - distToTurnMeters) / 180.0).toFloat().coerceIn(0f, 1f)
+                baseSpeedZoom + t * (16.55f - baseSpeedZoom).coerceAtLeast(0.35f)
+            }
+        }
+        return maxOf(baseSpeedZoom, turnZoom)
+    }
+
     LaunchedEffect(telemetry.hasGpsFix) {
         if (telemetry.hasGpsFix && !centeredOnInitialFix) {
             centeredOnInitialFix = true
@@ -218,17 +250,34 @@ fun MapRadarScreen(
             manualZoomOverrideUntilMs = 0L
             cameraLat = telemetry.latitude
             cameraLng = telemetry.longitude
-            cameraZoom = targetZoomForSpeed(telemetry.speedKmh)
+            cameraZoom = targetZoomForDriving(
+                speedKmh = telemetry.speedKmh,
+                route = activeRoute,
+                stepIdx = currentStepIndex,
+                distToTurnMeters = distanceToNextStepMeters
+            )
         } else {
             followMyLocation = false
         }
     }
 
-    // Smooth Waze-style speed-adaptive zoom while driving and following user location
-    LaunchedEffect(isDriveMode, followMyLocation, telemetry.speedKmh) {
+    // Smooth Waze-style speed + turn-proximity adaptive zoom while driving and following user location
+    LaunchedEffect(
+        isDriveMode,
+        followMyLocation,
+        telemetry.speedKmh,
+        activeRoute,
+        currentStepIndex,
+        distanceToNextStepMeters
+    ) {
         if (isDriveMode && followMyLocation && System.currentTimeMillis() > manualZoomOverrideUntilMs) {
-            val desiredZoom = targetZoomForSpeed(telemetry.speedKmh)
-            if (kotlin.math.abs(cameraZoom - desiredZoom) >= 0.08f) {
+            val desiredZoom = targetZoomForDriving(
+                speedKmh = telemetry.speedKmh,
+                route = activeRoute,
+                stepIdx = currentStepIndex,
+                distToTurnMeters = distanceToNextStepMeters
+            )
+            if (kotlin.math.abs(cameraZoom - desiredZoom) >= 0.06f) {
                 cameraZoom = desiredZoom
             }
         }
@@ -249,6 +298,9 @@ fun MapRadarScreen(
     var showMeets by remember { mutableStateOf(true) }
     var showFiltersSheet by remember { mutableStateOf(false) }
     var showReportSheet by remember { mutableStateOf(false) }
+    var showWazeSearchSheet by remember { mutableStateOf(false) }
+    var wazeSearchAddAsStop by remember { mutableStateOf(true) }
+    var showWazeAltRoutesSheet by remember { mutableStateOf(false) }
 
     var sectorLimitInput by remember { mutableIntStateOf(90) }
     val isRecordingSector = recordingRoutePoints.isNotEmpty()
@@ -319,7 +371,9 @@ fun MapRadarScreen(
             showMeets = showMeets,
             recordingRoutePoints = recordingRoutePoints,
             activeRoute = activeRoute,
+            alternativeRoutes = alternativeRoutes,
             destinationPin = destinationPin,
+            stopPin = routeStopPin,
             onCameraChange = { lat, lng, zoom ->
                 if (followMyLocation) followMyLocation = false
                 cameraLat = lat
@@ -338,7 +392,10 @@ fun MapRadarScreen(
             onSectorClick = { selectedSector = it },
             onDriverClick = { selectedDriver = it },
             onMeetClick = { selectedMeet = it },
-            onPoiClick = { selectedPoi = it }
+            onPoiClick = { selectedPoi = it },
+            onSelectAlternativeRoute = { alt ->
+                viewModel.selectAlternativeRoute(alt)
+            }
         )
 
         // 2. Red / Blue Police Flash Overlay when exceeding sector average > +10 km/h
@@ -397,7 +454,7 @@ fun MapRadarScreen(
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                     Text(
-                                        text = roadNameLabel ?: "Ilgiau palaikyk žemėlapį maršrutui",
+                                        text = roadNameLabel ?: "Paspausk 🔍 apačioje arba ilgiau palaikyk žemėlapį maršrutui",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = TextPrimary,
                                         maxLines = 1,
@@ -599,7 +656,7 @@ fun MapRadarScreen(
             Modifier
         }
 
-        // 5. Bottom Area: Recording Panel OR Long-Press Destination Card OR Speedometer + Važiuoti/Pranešti
+        // 5. Bottom Area: Recording Panel OR Long-Press Destination Card OR Speedometer + Waze ETA Bar + Važiuoti/Pranešti
         if (isRecordingSector) {
             val livePath = remember(recordingRoutePoints, telemetry.latitude, telemetry.longitude) {
                 recordingRoutePoints + (telemetry.latitude to telemetry.longitude)
@@ -715,84 +772,154 @@ fun MapRadarScreen(
                     .then(bottomPaddingMod)
                     .padding(horizontal = 14.dp, vertical = 18.dp)
             )
+        } else if (isDriveMode) {
+            // In Drive Mode, stack Speedometer (left) + Pranešti (right) directly ABOVE WazeDriveBottomEtaBar so they never overlap!
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .then(bottomPaddingMod)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    SpeedometerWithLimitBadge(
+                        currentSpeedKmh = telemetry.speedKmh,
+                        speedLimitKmh = currentSpeedLimitKmh,
+                        roadName = roadNameLabel
+                    )
+
+                    ExtendedFloatingActionButton(
+                        onClick = { showReportSheet = true },
+                        containerColor = AcidLime,
+                        contentColor = OnAcidLime,
+                        icon = { Icon(Icons.Filled.Warning, contentDescription = null) },
+                        text = { Text("Pranešti", fontWeight = FontWeight.Bold) },
+                        modifier = Modifier.testTag("open_report_sheet_fab")
+                    )
+                }
+
+                WazeDriveBottomEtaBar(
+                    activeRoute = activeRoute,
+                    alternativeRoutesCount = alternativeRoutes.size,
+                    routeStopPin = routeStopPin,
+                    remainingMeters = remainingRouteMeters,
+                    remainingSeconds = remainingRouteSeconds,
+                    onOpenSearchSheet = {
+                        wazeSearchAddAsStop = activeRoute != null
+                        showWazeSearchSheet = true
+                    },
+                    onOpenAlternativeRoutesSheet = {
+                        if (activeRoute != null) {
+                            showWazeAltRoutesSheet = true
+                        } else {
+                            wazeSearchAddAsStop = false
+                            showWazeSearchSheet = true
+                        }
+                    },
+                    onRemoveStop = { viewModel.removeStopFromActiveRoute() },
+                    onExitDriveMode = { viewModel.exitDriveMode() },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         } else {
-            // Bottom-Left Automatic Speedometer (openmap.lt / OSM maxspeed)
+            // Idle Mode: Bottom-Left Automatic Speedometer + Bottom-Right "Važiuoti" FAB
             SpeedometerWithLimitBadge(
                 currentSpeedKmh = telemetry.speedKmh,
                 speedLimitKmh = currentSpeedLimitKmh,
                 roadName = roadNameLabel,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .then(bottomPaddingMod)
                     .padding(start = 14.dp, bottom = 18.dp)
             )
 
-            if (isDriveMode) {
-                // Bottom-Center Exit Drive Mode button
-                Surface(
-                    color = CarbonSurface.copy(alpha = 0.94f),
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .then(bottomPaddingMod)
-                        .padding(bottom = 22.dp)
-                        .border(1.5.dp, RadarCrimson.copy(alpha = 0.8f), RoundedCornerShape(24.dp))
-                        .clickable { viewModel.exitDriveMode() }
-                        .testTag("exit_drive_mode_button")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = "Baigti važiavimą",
-                            tint = RadarCrimson,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Baigti",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
+            ExtendedFloatingActionButton(
+                onClick = {
+                    if (!hasLocationPermission) {
+                        onRequestLocationPermission()
+                    } else {
+                        viewModel.startFreeDrive()
                     }
-                }
+                },
+                containerColor = AcidLime,
+                contentColor = OnAcidLime,
+                icon = { Icon(Icons.Filled.Navigation, contentDescription = null) },
+                text = { Text("Važiuoti", fontWeight = FontWeight.ExtraBold) },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 18.dp)
+                    .testTag("start_drive_mode_fab")
+            )
+        }
+    }
 
-                // Bottom-Right "Pranešti" FAB — ONLY shown in Drive Mode!
-                ExtendedFloatingActionButton(
-                    onClick = { showReportSheet = true },
-                    containerColor = AcidLime,
-                    contentColor = OnAcidLime,
-                    icon = { Icon(Icons.Filled.Warning, contentDescription = null) },
-                    text = { Text("Pranešti", fontWeight = FontWeight.Bold) },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .then(bottomPaddingMod)
-                        .padding(end = 14.dp, bottom = 18.dp)
-                        .testTag("open_report_sheet_fab")
-                )
-            } else {
-                // Idle Mode Bottom-Right "Važiuoti" FAB (enters Waze 3D Drive Mode!)
-                ExtendedFloatingActionButton(
-                    onClick = {
-                        if (!hasLocationPermission) {
-                            onRequestLocationPermission()
-                        } else {
-                            viewModel.startFreeDrive()
-                        }
-                    },
-                    containerColor = AcidLime,
-                    contentColor = OnAcidLime,
-                    icon = { Icon(Icons.Filled.Navigation, contentDescription = null) },
-                    text = { Text("Važiuoti", fontWeight = FontWeight.ExtraBold) },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 16.dp, bottom = 18.dp)
-                        .testTag("start_drive_mode_fab")
-                )
-            }
+    // --- Waze Drive Mode Search Sheet (Add Stop / Change Address / Quick Categories) ---
+    if (showWazeSearchSheet) {
+        ModalBottomSheet(
+            onDismissRequest = {
+                showWazeSearchSheet = false
+                viewModel.clearAddressSearch()
+            },
+            containerColor = CarbonSurface
+        ) {
+            WazeDriveSearchSheet(
+                hasActiveRoute = activeRoute != null,
+                query = addressQuery,
+                suggestions = addressSuggestions,
+                isSearching = addressSearching,
+                myLat = telemetry.latitude,
+                myLng = telemetry.longitude,
+                homeLat = myProfile?.homeLat,
+                homeLng = myProfile?.homeLng,
+                homeAddress = myProfile?.homeAddress.orEmpty(),
+                garageLat = myProfile?.garageLat,
+                garageLng = myProfile?.garageLng,
+                garageAddress = myProfile?.garageAddress.orEmpty(),
+                nearbyPois = visiblePois,
+                addAsStopMode = wazeSearchAddAsStop,
+                onToggleAddAsStopMode = { wazeSearchAddAsStop = it },
+                onQueryChange = { viewModel.onAddressQueryChange(it) },
+                onClearQuery = { viewModel.clearAddressSearch() },
+                onSelectTarget = { lat, lng, label, asStop ->
+                    showWazeSearchSheet = false
+                    viewModel.clearAddressSearch()
+                    if (asStop && activeRoute != null) {
+                        viewModel.addStopToActiveRoute(lat, lng, label)
+                    } else {
+                        viewModel.startRouteToPoint(lat, lng, label)
+                    }
+                },
+                onClose = {
+                    showWazeSearchSheet = false
+                    viewModel.clearAddressSearch()
+                }
+            )
+        }
+    }
+
+    // --- Waze Alternative Routes Comparison Sheet ---
+    if (showWazeAltRoutesSheet && activeRoute != null) {
+        val currentActiveRoute = activeRoute!!
+        ModalBottomSheet(
+            onDismissRequest = { showWazeAltRoutesSheet = false },
+            containerColor = CarbonSurface
+        ) {
+            WazeAlternativeRoutesSheet(
+                activeRoute = currentActiveRoute,
+                alternativeRoutes = alternativeRoutes,
+                onSelectRoute = { chosen ->
+                    viewModel.selectAlternativeRoute(chosen)
+                },
+                onAddStopClick = {
+                    wazeSearchAddAsStop = true
+                    showWazeSearchSheet = true
+                },
+                onClose = { showWazeAltRoutesSheet = false }
+            )
         }
     }
 
@@ -1266,8 +1393,9 @@ fun MapRadarScreen(
         )
     }
 
-    // --- Selected Friend Driver Card Sheet ---
+    // --- Selected Friend Driver Card Sheet (shows only Name and Car Make + Model) ---
     selectedDriver?.let { driver ->
+        val cleanCarMakeModel = driver.carName.substringBefore("•").trim()
         ModalBottomSheet(
             onDismissRequest = { selectedDriver = null },
             containerColor = CarbonSurface
@@ -1282,17 +1410,21 @@ fun MapRadarScreen(
                     )
                     Spacer(Modifier.width(12.dp))
                     Column {
-                        Text("${driver.displayName} (${driver.handle})", style = MaterialTheme.typography.headlineMedium, color = TextPrimary)
-                        Text(driver.formattedStatusLt(), style = MaterialTheme.typography.titleSmall, color = NitroCyan)
+                        Text(
+                            text = driver.displayName,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (cleanCarMakeModel.isNotBlank()) {
+                            Text(
+                                text = cleanCarMakeModel,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = AcidLime,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
-                }
-                Spacer(Modifier.height(10.dp))
-                if (driver.carName.isNotBlank()) {
-                    Text(
-                        "Automobilis: ${driver.carName}" + if (driver.carPowerKw > 0) " • ${driver.carPowerKw} kW" else "",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = AcidLime
-                    )
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

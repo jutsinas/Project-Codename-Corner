@@ -236,10 +236,13 @@ fun OpenStreetMapView(
     showMeets: Boolean,
     recordingRoutePoints: List<Pair<Double, Double>>,
     activeRoute: NavigationRoute? = null,
+    alternativeRoutes: List<NavigationRoute> = emptyList(),
+    stopPin: DestinationPin? = null,
     destinationPin: DestinationPin? = null,
     onCameraChange: (lat: Double, lng: Double, zoom: Float) -> Unit,
     onViewportBoundsChange: (south: Double, west: Double, north: Double, east: Double, zoom: Float) -> Unit = { _, _, _, _, _ -> },
     onMapLongPress: (lat: Double, lng: Double) -> Unit = { _, _ -> },
+    onSelectAlternativeRoute: (NavigationRoute) -> Unit = {},
     onAlertClick: (RoadAlert) -> Unit,
     onSectorClick: (SpeedSector) -> Unit,
     onDriverClick: (DriverLocation) -> Unit,
@@ -328,8 +331,13 @@ fun OpenStreetMapView(
                 }
 
                 val headDelta = abs((((targetHeading - smoothHeading) + 540.0) % 360.0) - 180.0)
-                if (headDelta > 0.2) {
-                    smoothHeading = shortestAngleLerp(smoothHeading, targetHeading, (dtSec * 7.5).coerceIn(0.05, 0.35))
+                // Deadband of 2.2 degrees + turn-rate cap (max 52 deg/s) prevents camera wobble from minor GPS jitter
+                if (headDelta > 2.2) {
+                    val maxStepThisFrame = dtSec * 52.0
+                    val signedDiff = RoadSnapper.shortestAngleDiffDeg(smoothHeading, targetHeading)
+                    val dampedStep = (signedDiff * (dtSec * 5.2).coerceIn(0.04, 0.25))
+                        .coerceIn(-maxStepThisFrame, maxStepThisFrame)
+                    smoothHeading = ((smoothHeading + dampedStep) % 360.0 + 360.0) % 360.0
                     changed = true
                 }
 
@@ -395,56 +403,57 @@ fun OpenStreetMapView(
                 val dt = if (lastCamNs == 0L) 0.016 else ((nowNs - lastCamNs) / 1_000_000_000.0).coerceIn(0.004, 0.08)
                 lastCamNs = nowNs
 
-                val draggingRecently = (System.currentTimeMillis() - isUserDragging) < 90L
-                var camChanged = false
+                // CRITICAL: While the user is actively dragging or pinching (and for 260ms after touch event),
+                // NEVER overwrite smoothCamLat/smoothCamLng/smoothZoom from latestTargetCamLat/latestTargetZoom!
+                // Doing so caused a 1-frame rubber-band spring back to the pre-recomposition parent state.
+                val draggingRecently = (System.currentTimeMillis() - isUserDragging) < 260L
+                if (!draggingRecently) {
+                    var camChanged = false
 
-                // Smoothly interpolate zoom (for + / - buttons, cluster tap zoom, and speed-adaptive zoom in Drive Mode)
-                val zDelta = latestTargetZoom - smoothZoom
-                if (draggingRecently || abs(zDelta) > 4.5) {
-                    if (abs(zDelta) > 1e-4) {
+                    // Smoothly interpolate zoom (for + / - buttons, cluster tap zoom, and speed-adaptive zoom in Drive Mode)
+                    val zDelta = latestTargetZoom - smoothZoom
+                    if (abs(zDelta) > 4.5) {
+                        smoothZoom = latestTargetZoom
+                        camChanged = true
+                    } else if (abs(zDelta) > 0.0015) {
+                        val zRate = if (latestIsDriveMode && latestFollowMyLocation) 4.2 else 9.5
+                        val zAlpha = (1.0 - kotlin.math.exp(-dt * zRate)).coerceIn(0.04, 0.45)
+                        smoothZoom += zDelta * zAlpha
+                        camChanged = true
+                    } else if (abs(zDelta) > 1e-5) {
                         smoothZoom = latestTargetZoom
                         camChanged = true
                     }
-                } else if (abs(zDelta) > 0.0015) {
-                    val zRate = if (latestIsDriveMode && latestFollowMyLocation) 4.2 else 9.5
-                    val zAlpha = (1.0 - kotlin.math.exp(-dt * zRate)).coerceIn(0.04, 0.45)
-                    smoothZoom += zDelta * zAlpha
-                    camChanged = true
-                } else if (abs(zDelta) > 1e-5) {
-                    smoothZoom = latestTargetZoom
-                    camChanged = true
-                }
 
-                // Smoothly interpolate camera lat/lng (glides smoothly when pressing MyLocation button or selecting an address)
-                val dLat = latestTargetCamLat - smoothCamLat
-                val dLng = latestTargetCamLng - smoothCamLng
-                val distDeg = hypot(dLat, dLng)
+                    // Smoothly interpolate camera lat/lng (glides smoothly when pressing MyLocation button or selecting an address)
+                    val dLat = latestTargetCamLat - smoothCamLat
+                    val dLng = latestTargetCamLng - smoothCamLng
+                    val distDeg = hypot(dLat, dLng)
 
-                if (draggingRecently || (latestIsDriveMode && latestFollowMyLocation)) {
-                    // When actively dragging or locked to 60fps smoothMyLat in Drive Mode, follow directly
-                    if (distDeg > 1e-8) {
+                    if (latestIsDriveMode && latestFollowMyLocation) {
+                        if (distDeg > 1e-8) {
+                            smoothCamLat = latestTargetCamLat
+                            smoothCamLng = latestTargetCamLng
+                            camChanged = true
+                        }
+                    } else if (distDeg > 1.8) {
+                        smoothCamLat = latestTargetCamLat
+                        smoothCamLng = latestTargetCamLng
+                        camChanged = true
+                    } else if (distDeg > 1e-6) {
+                        val panAlpha = (1.0 - kotlin.math.exp(-dt * 9.0)).coerceIn(0.06, 0.45)
+                        smoothCamLat += dLat * panAlpha
+                        smoothCamLng += dLng * panAlpha
+                        camChanged = true
+                    } else if (distDeg > 1e-8) {
                         smoothCamLat = latestTargetCamLat
                         smoothCamLng = latestTargetCamLng
                         camChanged = true
                     }
-                } else if (distDeg > 1.8) {
-                    // Very long jump (> ~180 km): snap directly
-                    smoothCamLat = latestTargetCamLat
-                    smoothCamLng = latestTargetCamLng
-                    camChanged = true
-                } else if (distDeg > 1e-6) {
-                    val panAlpha = (1.0 - kotlin.math.exp(-dt * 9.0)).coerceIn(0.06, 0.45)
-                    smoothCamLat += dLat * panAlpha
-                    smoothCamLng += dLng * panAlpha
-                    camChanged = true
-                } else if (distDeg > 1e-8) {
-                    smoothCamLat = latestTargetCamLat
-                    smoothCamLng = latestTargetCamLng
-                    camChanged = true
-                }
 
-                if (camChanged) {
-                    frameTick++
+                    if (camChanged) {
+                        frameTick++
+                    }
                 }
             }
         }
@@ -614,10 +623,11 @@ fun OpenStreetMapView(
                 .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoomChange, _ ->
                         isUserDragging = System.currentTimeMillis()
-                        val curZoom = latestZoom
-                        val newZoom = (curZoom + (ln(zoomChange.coerceIn(0.5f, 2f)) / ln(2.0)).toFloat())
-                            .coerceIn(5f, 18.5f)
-                        val (wx, wy) = WebMercator.latLngToWorldPx(latestLat, latestLng, curZoom)
+                        // Read smoothZoom / smoothCamLat / smoothCamLng directly from state (0-frame lag!)
+                        val curZoom = smoothZoom.toFloat().coerceIn(5f, 18.5f)
+                        val zoomDelta = (ln(zoomChange.coerceIn(0.5f, 2f)) / ln(2.0)).toFloat()
+                        val newZoom = (curZoom + zoomDelta).coerceIn(5f, 18.5f)
+                        val (wx, wy) = WebMercator.latLngToWorldPx(smoothCamLat, smoothCamLng, curZoom)
                         val scaleRatio = 2.0.pow((newZoom - curZoom).toDouble())
                         val newWx = (wx - pan.x) * scaleRatio
                         val newWy = (wy - pan.y) * scaleRatio
@@ -625,6 +635,7 @@ fun OpenStreetMapView(
                         smoothCamLat = newLat
                         smoothCamLng = newLng
                         smoothZoom = newZoom.toDouble()
+                        frameTick++
                         latestOnCameraChange(newLat, newLng, newZoom)
                     }
                 }
@@ -693,7 +704,7 @@ fun OpenStreetMapView(
 
                     val screenX = rawTileX.roundToInt()
                     val screenY = rawTileY.roundToInt()
-                    val tileUrl = "https://tile.openstreetmap.org/$tileZoom/$wrappedTx/$ty.png"
+                    val tileUrl = com.example.data.SelfHostedServerConfig.buildTileUrl(tileZoom, wrappedTx, ty)
 
                     AsyncImage(
                         model = remember(tileUrl) {
@@ -719,6 +730,49 @@ fun OpenStreetMapView(
                 val sectorDash = PathEffect.dashPathEffect(floatArrayOf(18f, 10f), 0f)
                 val densityPx = density.density
                 val counterRotateDeg = -mapRotationDeg
+
+                // A0. Waze-Style Unselected Alternative Routes (tap mid-route badge to switch!)
+                alternativeRoutes.forEach { altRoute ->
+                    if (altRoute != activeRoute && altRoute.points.size >= 2) {
+                        val altPts = altRoute.points.map { latLngToScreen(it.first, it.second) }
+                        val altPath = Path().apply {
+                            moveTo(altPts.first().x, altPts.first().y)
+                            for (i in 1 until altPts.size) {
+                                lineTo(altPts[i].x, altPts[i].y)
+                            }
+                        }
+                        drawPath(
+                            path = altPath,
+                            color = Color(0xFF64748B).copy(alpha = 0.55f),
+                            style = Stroke(width = 10f * densityPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        drawPath(
+                            path = altPath,
+                            color = Color(0xFF94A3B8).copy(alpha = 0.88f),
+                            style = Stroke(width = 4.5f * densityPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        val midIdx = (altPts.size / 2).coerceIn(0, altPts.lastIndex)
+                        val midPos = altPts[midIdx]
+                        if (isPointNearViewport(midPos, widthPxF, heightPxF, cullMarginPx)) {
+                            val mins = (altRoute.totalDurationSeconds / 60.0).roundToInt().coerceAtLeast(1)
+                            rotate(degrees = counterRotateDeg, pivot = midPos) {
+                                drawLabelPill(
+                                    anchor = Offset(midPos.x, midPos.y),
+                                    text = "${mins} min.",
+                                    accentColor = Color(0xFF94A3B8),
+                                    labelPaint = labelPaint,
+                                    densityPx = densityPx
+                                )
+                            }
+                            hitTargets += MarkerHitTarget(
+                                x = midPos.x,
+                                y = midPos.y,
+                                radiusPx = hitRadius * 1.35f,
+                                priority = 2
+                            ) { onSelectAlternativeRoute(altRoute) }
+                        }
+                    }
+                }
 
                 // A. Active OSRM Road Navigation Route Polyline
                 activeRoute?.let { route ->
@@ -748,6 +802,25 @@ fun OpenStreetMapView(
                         // Destination Finish Ring
                         val destPos = screenPts.last()
                         drawDestinationMarker(destPos, densityPx)
+                    }
+                }
+
+                // A2. Intermediate Waypoint / Stop Pin ("Stotelė")
+                stopPin?.let { stop ->
+                    val stopPos = latLngToScreen(stop.lat, stop.lng)
+                    if (isPointNearViewport(stopPos, widthPxF, heightPxF, cullMarginPx)) {
+                        drawCircle(color = AmberFlash.copy(alpha = 0.28f), radius = 15f * densityPx, center = stopPos)
+                        drawCircle(color = AsphaltBlack, radius = 9f * densityPx, center = stopPos)
+                        drawCircle(color = AmberFlash, radius = 6.5f * densityPx, center = stopPos)
+                        rotate(degrees = counterRotateDeg, pivot = stopPos) {
+                            drawLabelPill(
+                                anchor = Offset(stopPos.x, stopPos.y + 18f * densityPx),
+                                text = "Stotelė: ${stop.label.take(18)}",
+                                accentColor = AmberFlash,
+                                labelPaint = labelPaint,
+                                densityPx = densityPx
+                            )
+                        }
                     }
                 }
 
@@ -1047,16 +1120,17 @@ fun OpenStreetMapView(
                         drawNavigationChevron(center = pos, radius = 9.5f * densityPx, fill = carColor, stroke = AsphaltBlack)
                     }
 
-                    // Upright name + speed tag above friend's exact position
+                    // Upright name + car make/model tag above friend's exact position (no speed or extra clutter)
                     rotate(degrees = counterRotateDeg, pivot = pos) {
-                        val tag = if (driver.speedKmh >= 5) {
-                            "${driver.displayName.take(9)} ${driver.speedKmh}"
+                        val cleanMakeModel = driver.carName.substringBefore("•").trim()
+                        val tag = if (cleanMakeModel.isNotBlank()) {
+                            "${driver.displayName.take(12)} • ${cleanMakeModel.take(16)}"
                         } else {
-                            driver.displayName.take(11)
+                            driver.displayName.take(16)
                         }
                         val textW = labelPaint.measureText(tag)
-                        val pillW = (textW + 14f * densityPx).coerceAtLeast(44f * densityPx)
-                        val pillH = 19f * densityPx
+                        val pillW = (textW + 16f * densityPx).coerceAtLeast(48f * densityPx)
+                        val pillH = 20f * densityPx
                         val pillCenterY = pos.y - 21f * densityPx
                         val tl = Offset(pos.x - pillW / 2f, pillCenterY - pillH / 2f)
                         drawRoundRect(
@@ -1177,6 +1251,35 @@ private fun DrawScope.drawDestinationMarker(center: Offset, densityPx: Float) {
     drawCircle(color = AsphaltBlack, radius = 12f * densityPx, center = center)
     drawCircle(color = RadarCrimson, radius = 9.5f * densityPx, center = center)
     drawCircle(color = Color.White, radius = 4f * densityPx, center = center)
+}
+
+private fun DrawScope.drawLabelPill(
+    anchor: Offset,
+    text: String,
+    accentColor: Color,
+    labelPaint: android.graphics.Paint,
+    densityPx: Float
+) {
+    val textW = labelPaint.measureText(text)
+    val pillW = (textW + 16f * densityPx).coerceAtLeast(48f * densityPx)
+    val pillH = 20f * densityPx
+    val tl = Offset(anchor.x - pillW / 2f, anchor.y - pillH / 2f)
+    drawRoundRect(
+        color = AsphaltBlack.copy(alpha = 0.92f),
+        topLeft = tl,
+        size = Size(pillW, pillH),
+        cornerRadius = CornerRadius(10f * densityPx, 10f * densityPx)
+    )
+    drawRoundRect(
+        color = accentColor,
+        topLeft = tl,
+        size = Size(pillW, pillH),
+        cornerRadius = CornerRadius(10f * densityPx, 10f * densityPx),
+        style = Stroke(width = 1.5f * densityPx)
+    )
+    labelPaint.color = accentColor.toArgb()
+    val baselineY = anchor.y - (labelPaint.descent() + labelPaint.ascent()) / 2f
+    drawContext.canvas.nativeCanvas.drawText(text, anchor.x, baselineY, labelPaint)
 }
 
 private fun DrawScope.drawSectorDirectionArrows(

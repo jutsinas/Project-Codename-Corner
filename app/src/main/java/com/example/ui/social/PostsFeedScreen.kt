@@ -30,13 +30,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -203,6 +206,7 @@ fun PostsFeedScreen(
                         isMine = post.authorUid == viewModel.currentUserId,
                         isLiked = viewModel.currentUserId in post.likedUids,
                         onAuthorClick = { onOpenDriverProfile(post.authorUid) },
+                        onOpenDriverProfile = onOpenDriverProfile,
                         onToggleLike = { viewModel.togglePostLike(post) },
                         onOpenComments = { commentsPost = post },
                         onDeleteClick = { postPendingDelete = post }
@@ -270,6 +274,7 @@ private fun PostFeedCard(
     isMine: Boolean,
     isLiked: Boolean,
     onAuthorClick: () -> Unit,
+    onOpenDriverProfile: (String) -> Unit,
     onToggleLike: () -> Unit,
     onOpenComments: () -> Unit,
     onDeleteClick: () -> Unit
@@ -277,6 +282,7 @@ private fun PostFeedCard(
     val photoBmp = remember(post.photoBase64) { ImageCompression.decodeBase64ToImageBitmap(post.photoBase64) }
     val avatarBmp = remember(avatarBase64) { ImageCompression.decodeBase64ToImageBitmap(avatarBase64) }
     val visibility = post.visibilityEnum()
+    val taggedDrivers = remember(post.taggedDriverLabels) { post.parsedTaggedDrivers() }
 
     Surface(
         color = CarbonSurface,
@@ -380,7 +386,7 @@ private fun PostFeedCard(
                 )
             }
 
-            // Footer: Tagged Car, Like Button, Caption
+            // Footer: Tagged Car, Tagged Drivers & Other Cars, Like Button, Caption
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -470,6 +476,79 @@ private fun PostFeedCard(
                     }
                 }
 
+                // Tagged drivers & their cars badges
+                if (taggedDrivers.isNotEmpty() || post.taggedCarLabels.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        taggedDrivers.forEach { (uid, label) ->
+                            Surface(
+                                color = NitroCyan.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .border(1.dp, NitroCyan.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                    .clickable(enabled = uid != null) {
+                                        uid?.let(onOpenDriverProfile)
+                                    }
+                                    .testTag("tagged_driver_chip_${uid ?: label}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PersonAdd,
+                                        contentDescription = null,
+                                        tint = NitroCyan,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NitroCyan,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        post.taggedCarLabels.forEach { carTag ->
+                            Surface(
+                                color = AcidLime.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .border(1.dp, AcidLime.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .testTag("tagged_car_chip_$carTag")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DirectionsCar,
+                                        contentDescription = null,
+                                        tint = AcidLime,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = carTag,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AcidLime,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (post.caption.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -486,7 +565,7 @@ private fun PostFeedCard(
 /**
  * Full-screen Post creation flow:
  * 1) Launches in-app CameraX camera (with gallery fallback)
- * 2) Lets user pick visibility (Viešai / Tik draugams), photographed car, and caption, then publishes.
+ * 2) Lets user pick visibility (Viešai / Tik draugams), photographed car, tagged drivers & their cars, and caption, then publishes.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -497,6 +576,8 @@ fun CreatePostScreen(
     BackHandler { onBack() }
 
     val myCars by viewModel.myCars.collectAsStateWithLifecycle()
+    val allUsers by viewModel.discoverableUsers.collectAsStateWithLifecycle()
+    val acceptedFriends by viewModel.acceptedFriendUids.collectAsStateWithLifecycle()
 
     var capturedPhotoBase64 by remember { mutableStateOf<String?>(null) }
     var visibility by remember { mutableStateOf(PostVisibility.PUBLIC) }
@@ -508,6 +589,30 @@ fun CreatePostScreen(
     }
     var customCarName by remember { mutableStateOf("") }
     var caption by remember { mutableStateOf("") }
+
+    // Tagging other drivers and their cars
+    var taggedDriverUids by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var taggedCarsSet by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var driverSearchQuery by remember { mutableStateOf("") }
+    var customTaggedCarInput by remember { mutableStateOf("") }
+
+    val otherDrivers = remember(allUsers, acceptedFriends, driverSearchQuery, viewModel.currentUserId) {
+        val candidates = allUsers.filter { it.userId != viewModel.currentUserId }
+            .sortedWith(
+                compareByDescending<com.example.data.UserProfile> { it.userId in acceptedFriends }
+                    .thenBy { it.displayName.lowercase() }
+            )
+        val q = driverSearchQuery.trim()
+        if (q.isEmpty()) {
+            candidates
+        } else {
+            candidates.filter {
+                it.displayName.contains(q, ignoreCase = true) ||
+                    it.handle.contains(q, ignoreCase = true) ||
+                    it.activeCarName.contains(q, ignoreCase = true)
+            }
+        }
+    }
 
     val readyPhoto = capturedPhotoBase64
     if (readyPhoto == null) {
@@ -629,7 +734,7 @@ fun CreatePostScreen(
             }
 
             // Car Selector: Which car was photographed?
-            Text("Kokį automobilį fotografavai?", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            Text("Kokį savo automobilį fotografavai?", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.horizontalScroll(rememberScrollState())
@@ -678,6 +783,261 @@ fun CreatePostScreen(
                 )
             }
 
+            // Tagging Other Drivers & Their Cars section
+            Surface(
+                color = CarbonSurface,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, ChromeOutline, RoundedCornerShape(18.dp))
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.PersonAdd,
+                            contentDescription = null,
+                            tint = NitroCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Pažymėti kitus vairuotojus ir jų automobilius",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = driverSearchQuery,
+                        onValueChange = { driverSearchQuery = it.take(50) },
+                        label = { Text("Ieškoti vairuotojo arba automobilio (@handle, vardas)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("post_tag_driver_search_input")
+                    )
+
+                    if (otherDrivers.isNotEmpty()) {
+                        Text(
+                            text = "Vairuotojai (pasirinkus automatiškai galima pažymėti ir jų auto):",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            otherDrivers.take(25).forEach { driver ->
+                                val isTagged = driver.userId in taggedDriverUids
+                                val driverCarMakeModel = driver.activeCarName.substringBefore("•").trim()
+                                val carTagForDriver = if (driverCarMakeModel.isNotBlank()) {
+                                    "$driverCarMakeModel (${driver.displayName})"
+                                } else ""
+
+                                FilterChip(
+                                    selected = isTagged,
+                                    onClick = {
+                                        if (isTagged) {
+                                            taggedDriverUids = taggedDriverUids - driver.userId
+                                        } else if (taggedDriverUids.size < 10) {
+                                            taggedDriverUids = taggedDriverUids + driver.userId
+                                            if (carTagForDriver.isNotBlank() && taggedCarsSet.size < 10) {
+                                                taggedCarsSet = taggedCarsSet + carTagForDriver
+                                            }
+                                        }
+                                    },
+                                    label = {
+                                        val handlePart = driver.handle.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+                                        Text("${driver.displayName}$handlePart")
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.PersonAdd,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = NitroCyan,
+                                        selectedLabelColor = AsphaltBlack,
+                                        selectedLeadingIconColor = AsphaltBlack
+                                    ),
+                                    modifier = Modifier.testTag("tag_driver_option_${driver.userId}")
+                                )
+                            }
+                        }
+
+                        // Quick chips for other drivers' cars
+                        val driversWithCars = otherDrivers.filter { it.activeCarName.isNotBlank() }.take(25)
+                        if (driversWithCars.isNotEmpty()) {
+                            Text(
+                                text = "Kitų vairuotojų automobiliai:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                driversWithCars.forEach { driver ->
+                                    val cleanCar = driver.activeCarName.substringBefore("•").trim()
+                                    val tagLabel = "$cleanCar (${driver.displayName})"
+                                    val isCarTagged = tagLabel in taggedCarsSet
+                                    FilterChip(
+                                        selected = isCarTagged,
+                                        onClick = {
+                                            if (isCarTagged) {
+                                                taggedCarsSet = taggedCarsSet - tagLabel
+                                            } else if (taggedCarsSet.size < 10) {
+                                                taggedCarsSet = taggedCarsSet + tagLabel
+                                            }
+                                        },
+                                        label = { Text(tagLabel) },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.DirectionsCar,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = AcidLime,
+                                            selectedLabelColor = OnAcidLime,
+                                            selectedLeadingIconColor = OnAcidLime
+                                        ),
+                                        modifier = Modifier.testTag("tag_driver_car_option_${driver.userId}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Custom car tag input (e.g., if a friend has another car or a spotted car)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = customTaggedCarInput,
+                            onValueChange = { customTaggedCarInput = it.take(70) },
+                            label = { Text("Pridėti kitą pažymėtą auto (pvz., BMW M3 E92)") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("post_custom_tagged_car_input")
+                        )
+                        Surface(
+                            color = if (customTaggedCarInput.isNotBlank()) AcidLime else CarbonElevated,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    val trimmed = customTaggedCarInput.trim()
+                                    if (trimmed.isNotBlank() && taggedCarsSet.size < 10) {
+                                        taggedCarsSet = taggedCarsSet + trimmed
+                                        customTaggedCarInput = ""
+                                    }
+                                },
+                                enabled = customTaggedCarInput.isNotBlank(),
+                                modifier = Modifier.testTag("add_custom_tagged_car_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "Pridėti pažymėtą automobilį",
+                                    tint = if (customTaggedCarInput.isNotBlank()) OnAcidLime else TextSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    // Currently selected tags summary
+                    if (taggedDriverUids.isNotEmpty() || taggedCarsSet.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            taggedDriverUids.forEach { uid ->
+                                val u = allUsers.firstOrNull { it.userId == uid }
+                                val nameLabel = u?.displayName ?: uid
+                                Surface(
+                                    color = NitroCyan.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .border(1.dp, NitroCyan, RoundedCornerShape(10.dp))
+                                        .clickable { taggedDriverUids = taggedDriverUids - uid }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = "@$nameLabel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NitroCyan,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Pašalinti",
+                                            tint = NitroCyan,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            taggedCarsSet.forEach { carTag ->
+                                Surface(
+                                    color = AcidLime.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .border(1.dp, AcidLime, RoundedCornerShape(10.dp))
+                                        .clickable { taggedCarsSet = taggedCarsSet - carTag }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.DirectionsCar,
+                                            contentDescription = null,
+                                            tint = AcidLime,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = carTag,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = AcidLime,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Pašalinti",
+                                            tint = AcidLime,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = caption,
                 onValueChange = { caption = it.take(300) },
@@ -700,12 +1060,21 @@ fun CreatePostScreen(
                         selectedCarMode == "CUSTOM" -> customCarName.trim()
                         else -> ""
                     }
+                    val driverUidList = taggedDriverUids.toList().take(10)
+                    val driverLabelsList = driverUidList.mapNotNull { uid ->
+                        val u = allUsers.firstOrNull { it.userId == uid } ?: return@mapNotNull null
+                        val handleSuffix = u.handle.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                        "${u.userId}|${u.displayName}$handleSuffix"
+                    }
                     viewModel.createPost(
                         photoBase64 = readyPhoto,
                         caption = caption,
                         carId = carId,
                         carLabel = carLabel,
-                        visibility = visibility
+                        visibility = visibility,
+                        taggedDriverUids = driverUidList,
+                        taggedDriverLabels = driverLabelsList,
+                        taggedCarLabels = taggedCarsSet.toList().take(10)
                     )
                     onBack()
                 },

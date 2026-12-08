@@ -1,0 +1,58 @@
+version: "3.9"
+
+services:
+  # 1. Lietuvos maršrutų ir pritraukimo prie kelio (Road-Snapping) serveris (OSRM)
+  # Automatiškai atsisiunčia lithuania-latest.osm.pbf iš Geofabrik ir paruošia maršrutų grafiką.
+  trasa-osrm:
+    image: ghcr.io/project-osrm/osrm-backend:latest
+    container_name: trasa-osrm
+    restart: unless-stopped
+    volumes:
+      - ./data/osrm:/data
+    entrypoint: /bin/sh -c
+    command:
+      - |
+        set -e
+        if [ ! -f /data/lithuania-latest.osm.pbf ]; then
+          echo "[TRASA-OSRM] Atsisiunčiamas Lietuvos žemėlapis (lithuania-latest.osm.pbf)..."
+          wget -O /data/lithuania-latest.osm.pbf https://download.geofabrik.de/europe/lithuania-latest.osm.pbf
+        fi
+        if [ ! -f /data/lithuania-latest.osrm.hsgr ] && [ ! -f /data/lithuania-latest.osrm.mldgr ]; then
+          echo "[TRASA-OSRM] Ruošiamas Lietuvos kelių maršrutų grafikas (užtruks ~1-2 min.)..."
+          osrm-extract -p /opt/car.lua /data/lithuania-latest.osm.pbf
+          osrm-partition /data/lithuania-latest.osrm
+          osrm-customize /data/lithuania-latest.osrm
+        fi
+        echo "[TRASA-OSRM] Paleidžiamas neribotas Lietuvos OSRM maršrutų serveris..."
+        exec osrm-routed --algorithm mld --max-matching-size 1000 /data/lithuania-latest.osrm
+
+  # 2. Lietuvos greičio limitų (maxspeed), plovyklų, degalinių ir aikštelių serveris (Overpass API)
+  trasa-overpass:
+    image: wiktorn/overpass-api:latest
+    container_name: trasa-overpass
+    restart: unless-stopped
+    environment:
+      - OVERPASS_META=no
+      - OVERPASS_MODE=init
+      - OVERPASS_PLANET_URL=https://download.geofabrik.de/europe/lithuania-latest.osm.pbf
+      - OVERPASS_RULES_LOAD=1
+      - OVERPASS_FASTBOOT=true
+      - OVERPASS_ALLOW_DUPLICATE_QUERIES=yes
+      - OVERPASS_RATE_LIMIT=0
+    volumes:
+      - ./data/overpass:/db
+
+  # 3. Vieningas TRASA šliuzas (Nginx Reverse Proxy + žemėlapio plytelių ir adresų spartinančioji talpykla)
+  # Jungia viską į vieną prievadą: http://<TAVO_KOMPIUTERIO_IP>:8080
+  trasa-gateway:
+    image: nginx:alpine
+    container_name: trasa-gateway
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./data/cache:/var/cache/nginx
+    depends_on:
+      - trasa-osrm
+      - trasa-overpass

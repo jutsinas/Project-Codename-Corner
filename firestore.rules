@@ -62,6 +62,12 @@ service cloud.firestore {
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 160)) &&
              (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 150000)) &&
              (!('activeCarId' in data) || (data.activeCarId is string && data.activeCarId.size() <= 128)) &&
+             (!('homeLat' in data) || data.homeLat == null || isValidLat(data.homeLat)) &&
+             (!('homeLng' in data) || data.homeLng == null || isValidLng(data.homeLng)) &&
+             (!('homeAddress' in data) || (data.homeAddress is string && data.homeAddress.size() <= 100)) &&
+             (!('garageLat' in data) || data.garageLat == null || isValidLat(data.garageLat)) &&
+             (!('garageLng' in data) || data.garageLng == null || isValidLng(data.garageLng)) &&
+             (!('garageAddress' in data) || (data.garageAddress is string && data.garageAddress.size() <= 100)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -96,7 +102,7 @@ service cloud.firestore {
              isValidLng(data.longitude) &&
              data.speedKmh is int && data.speedKmh >= 0 && data.speedKmh <= 450 &&
              data.heading is number && data.heading >= 0.0 && data.heading <= 360.0 &&
-             data.presenceStatus is string && data.presenceStatus in ['DRIVING', 'AT_SPOT', 'GARAGE'] &&
+             data.presenceStatus is string && data.presenceStatus in ['DRIVING', 'AT_SPOT', 'GARAGE', 'HOME'] &&
              data.spotName is string && data.spotName.size() <= 60 &&
              data.sharingActive is bool &&
              isStringList(data.allowedViewerUids, 1, 200) &&
@@ -196,6 +202,9 @@ service cloud.firestore {
              data.caption is string && data.caption.size() <= 300 &&
              data.carId is string && data.carId.size() <= 128 &&
              data.carLabel is string && data.carLabel.size() <= 80 &&
+             (!('taggedDriverUids' in data) || isStringList(data.taggedDriverUids, 0, 20)) &&
+             (!('taggedDriverLabels' in data) || isStringList(data.taggedDriverLabels, 0, 20)) &&
+             (!('taggedCarLabels' in data) || isStringList(data.taggedCarLabels, 0, 20)) &&
              data.visibility is string && data.visibility in ['PUBLIC', 'FRIENDS'] &&
              isStringList(data.allowedViewerUids, 1, 200) &&
              isStringList(data.likedUids, 0, 500) &&
@@ -219,7 +228,12 @@ service cloud.firestore {
     function isValidKtvisOverride(data) {
       return data.sectorId is string && isValidId(data.sectorId) &&
              data.sectorName is string && data.sectorName.size() >= 1 && data.sectorName.size() <= 100 &&
-             data.speedLimitKmh is int && data.speedLimitKmh >= 20 && data.speedLimitKmh <= 150 &&
+             data.speedLimitKmh is int && data.speedLimitKmh >= 10 && data.speedLimitKmh <= 150 &&
+             (!('hidden' in data) || data.hidden is bool) &&
+             (!('overrideType' in data) || (data.overrideType is string && data.overrideType in ['SECTOR', 'RADAR_HIDE', 'ROAD_LIMIT'])) &&
+             (!('latitude' in data) || isValidLat(data.latitude)) &&
+             (!('longitude' in data) || isValidLng(data.longitude)) &&
+             (!('radiusMeters' in data) || (data.radiusMeters is int && data.radiusMeters >= 20 && data.radiusMeters <= 5000)) &&
              data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
              isValidTimestamp(data.updatedAt);
     }
@@ -243,7 +257,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'displayName', 'handle', 'activeCarName', 'activeCarPowerKw', 'activeCarColorHex', 'discoverable', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'bio', 'avatarBase64', 'activeCarId', 'activeCarName', 'activeCarPowerKw', 'activeCarColorHex', 'discoverable', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'handle', 'bio', 'avatarBase64', 'activeCarId', 'activeCarName', 'activeCarPowerKw', 'activeCarColorHex', 'discoverable', 'homeLat', 'homeLng', 'homeAddress', 'garageLat', 'garageLng', 'garageAddress', 'createdAt', 'updatedAt']) &&
                        isValidUserProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -252,7 +266,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'bio', 'avatarBase64', 'activeCarId', 'activeCarName', 'activeCarPowerKw', 'activeCarColorHex', 'discoverable', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'bio', 'avatarBase64', 'activeCarId', 'activeCarName', 'activeCarPowerKw', 'activeCarColorHex', 'discoverable', 'homeLat', 'homeLng', 'homeAddress', 'garageLat', 'garageLng', 'garageAddress', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
@@ -497,7 +511,7 @@ service cloud.firestore {
                        request.auth.uid in incoming().allowedViewerUids &&
                        incoming().likedUids.size() == 0 &&
                        incoming().keys().hasAll(['authorUid', 'authorName', 'authorHandle', 'photoBase64', 'caption', 'carId', 'carLabel', 'visibility', 'allowedViewerUids', 'likedUids', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['authorUid', 'authorName', 'authorHandle', 'authorAvatarBase64', 'photoBase64', 'caption', 'carId', 'carLabel', 'visibility', 'allowedViewerUids', 'likedUids', 'commentCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['authorUid', 'authorName', 'authorHandle', 'authorAvatarBase64', 'photoBase64', 'caption', 'carId', 'carLabel', 'taggedDriverUids', 'taggedDriverLabels', 'taggedCarLabels', 'visibility', 'allowedViewerUids', 'likedUids', 'commentCount', 'createdAt', 'updatedAt']) &&
                        isValidCarPost(incoming());
 
       allow update: if isSignedIn() &&
@@ -508,7 +522,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        (
                          (existing().authorUid == request.auth.uid &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'carId', 'carLabel', 'visibility', 'allowedViewerUids', 'updatedAt'])) ||
+                          incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'carId', 'carLabel', 'taggedDriverUids', 'taggedDriverLabels', 'taggedCarLabels', 'visibility', 'allowedViewerUids', 'updatedAt'])) ||
                          ((existing().visibility == 'PUBLIC' || request.auth.uid in existing().allowedViewerUids) &&
                           incoming().diff(existing()).affectedKeys().hasOnly(['likedUids', 'commentCount', 'updatedAt']))
                        );
@@ -549,7 +563,7 @@ service cloud.firestore {
                                incoming().sectorId == sectorId &&
                                incoming().updatedByUid == request.auth.uid &&
                                incoming().keys().hasAll(['sectorId', 'sectorName', 'speedLimitKmh', 'updatedByUid', 'updatedAt']) &&
-                               incoming().keys().hasOnly(['sectorId', 'sectorName', 'speedLimitKmh', 'updatedByUid', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['sectorId', 'sectorName', 'speedLimitKmh', 'hidden', 'overrideType', 'latitude', 'longitude', 'radiusMeters', 'updatedByUid', 'updatedAt']) &&
                                isValidKtvisOverride(incoming());
       allow delete: if isAdmin() && isValidId(sectorId);
     }
