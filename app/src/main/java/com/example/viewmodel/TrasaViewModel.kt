@@ -18,6 +18,9 @@ import com.example.data.CompletedSectorResult
 import com.example.data.DestinationPin
 import com.example.data.DriveMode
 import com.example.data.DriverLocation
+import com.example.data.EismoinfoCategory
+import com.example.data.EismoinfoClient
+import com.example.data.EismoinfoItem
 import com.example.data.Friendship
 import com.example.data.GarageCar
 import com.example.data.KtvisRadarClient
@@ -283,14 +286,36 @@ class TrasaViewModel(
     private val _upcomingRoadAlert = MutableStateFlow<UpcomingRoadAlert?>(null)
     val upcomingRoadAlert: StateFlow<UpcomingRoadAlert?> = _upcomingRoadAlert.asStateFlow()
 
-    // --- Automatic Road Speed Limit (openmap.lt / OSM maxspeed + Admin ROAD_LIMIT overrides) ---
+    // --- Official eismoinfo.lt (Via Lietuva) Live Road Data ---
+    private val _eismoinfoItems = MutableStateFlow<List<EismoinfoItem>>(emptyList())
+    val allEismoinfoItems: StateFlow<List<EismoinfoItem>> = _eismoinfoItems.asStateFlow()
+
+    private val _enabledEismoinfoCategories = MutableStateFlow<Set<EismoinfoCategory>>(
+        EismoinfoCategory.entries.toSet()
+    )
+    val enabledEismoinfoCategories: StateFlow<Set<EismoinfoCategory>> = _enabledEismoinfoCategories.asStateFlow()
+
+    private val _eismoinfoLoading = MutableStateFlow(false)
+    val eismoinfoLoading: StateFlow<Boolean> = _eismoinfoLoading.asStateFlow()
+
+    val visibleEismoinfoItems: StateFlow<List<EismoinfoItem>> = combine(
+        _eismoinfoItems,
+        _enabledEismoinfoCategories
+    ) { items, enabled ->
+        if (enabled.isEmpty()) emptyList() else items.filter { it.category in enabled }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    // --- Automatic Road Speed Limit (Admin override -> Eismoinfo temp limit -> Heading-aligned OSM/OSRM) ---
     private val _osmAutoRoadSpeed = MutableStateFlow<RoadSpeedInfo?>(null)
     val autoRoadSpeed: StateFlow<RoadSpeedInfo?> = combine(
         _osmAutoRoadSpeed,
         ktvisOverrides,
+        _eismoinfoItems,
         _telemetry
-    ) { osmSpeed, overrides, telem ->
-        resolveAdminRoadSpeedOverride(telem.latitude, telem.longitude, overrides) ?: osmSpeed
+    ) { osmSpeed, overrides, eismoItems, telem ->
+        resolveAdminRoadSpeedOverride(telem.latitude, telem.longitude, overrides)
+            ?: resolveEismoinfoTemporarySpeedLimit(telem.latitude, telem.longitude, eismoItems)
+            ?: osmSpeed
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
     // --- Automotive POIs (Car Washes, Fuel, Parking/Rest Areas) ---
@@ -321,6 +346,8 @@ class TrasaViewModel(
     private var lastSpeedLimitQueryLat: Double = Double.NaN
     private var lastSpeedLimitQueryLng: Double = Double.NaN
     private var lastSpeedLimitQueryMs: Long = 0L
+    private var pendingEstimatedLimitKmh: Int? = null
+    private var pendingEstimatedCount: Int = 0
     private var lastPoiCenterLat: Double = Double.NaN
     private var lastPoiCenterLng: Double = Double.NaN
     private var lastPoiFetchMs: Long = 0L
@@ -358,10 +385,25 @@ class TrasaViewModel(
             repository.ensureUserProfile(initialDisplayName)
         }
         refreshKtvisData(showToast = false)
+        refreshEismoinfoData(showToast = false)
         // Immediately load initial speed limit and POIs around default/current position
         val initTelem = _telemetry.value
-        refreshAutoSpeedLimitIfNeeded(initTelem.latitude, initTelem.longitude, force = true)
+        refreshAutoSpeedLimitIfNeeded(
+            lat = initTelem.latitude,
+            lng = initTelem.longitude,
+            headingDeg = Double.NaN,
+            speedKmh = 0,
+            force = true
+        )
         forceLoadPoisAround(initTelem.latitude, initTelem.longitude)
+
+        // Periodically refresh live eismoinfo.lt weather, road works & traffic data every 5 minutes
+        viewModelScope.launch {
+            while (isActive) {
+                delay(5 * 60 * 1000L)
+                refreshEismoinfoData(showToast = false)
+            }
+        }
 
         viewModelScope.launch {
             combine(acceptedFriendUids, myProfile, myCars, meets) { friends, profile, cars, _ ->
@@ -437,7 +479,42 @@ class TrasaViewModel(
             RoadSpeedInfo(
                 limitKmh = it.speedLimitKmh,
                 roadName = it.sectorName.ifBlank { "Admin kelio limitas" },
-                isEstimated = false
+                isEstimated = false,
+                sourceLabel = "Admin"
+            )
+        }
+    }
+
+    private fun resolveEismoinfoTemporarySpeedLimit(
+        lat: Double,
+        lng: Double,
+        items: List<EismoinfoItem>
+    ): RoadSpeedInfo? {
+        var bestItem: EismoinfoItem? = null
+        var bestDist = Double.MAX_VALUE
+        for (item in items) {
+            val tempLimit = item.speedLimitKmh ?: continue
+            if (tempLimit !in 20..110) continue
+            val dist = if (item.polylinePoints.size >= 2) {
+                RoadSnapper.distanceToPolylineMeters(lat, lng, item.polylinePoints)
+            } else {
+                SectorSpeedEngine.haversineMeters(lat, lng, item.latitude, item.longitude)
+            }
+            if (dist <= 75.0 && dist < bestDist) {
+                bestDist = dist
+                bestItem = item
+            }
+        }
+        return bestItem?.let { item ->
+            val label = buildString {
+                if (item.roadNumber.isNotBlank()) append("Kelias ${item.roadNumber} - ")
+                append("Laikinas ribojimas")
+            }
+            RoadSpeedInfo(
+                limitKmh = item.speedLimitKmh!!,
+                roadName = label,
+                isEstimated = false,
+                sourceLabel = "eismoinfo.lt"
             )
         }
     }
@@ -495,6 +572,42 @@ class TrasaViewModel(
         }
     }
 
+    fun toggleEismoinfoCategory(category: EismoinfoCategory) {
+        var becameEnabled = false
+        _enabledEismoinfoCategories.update { current ->
+            if (category in current) {
+                current - category
+            } else {
+                becameEnabled = true
+                current + category
+            }
+        }
+        if (becameEnabled && _eismoinfoItems.value.isEmpty()) {
+            refreshEismoinfoData(showToast = true)
+        }
+    }
+
+    fun refreshEismoinfoData(showToast: Boolean = true) {
+        if (_eismoinfoLoading.value) return
+        viewModelScope.launch {
+            _eismoinfoLoading.value = true
+            val result = EismoinfoClient.fetchAllLiveEismoinfoData()
+            _eismoinfoLoading.value = false
+            if (result.items.isNotEmpty()) {
+                _eismoinfoItems.value = result.items
+                if (showToast) {
+                    val works = result.items.count { it.category == EismoinfoCategory.ROAD_WORKS }
+                    val weather = result.items.count { it.category == EismoinfoCategory.WEATHER_STATIONS }
+                    val cams = result.items.count { it.category == EismoinfoCategory.ROAD_CAMERAS }
+                    _snackbarMessage.value =
+                        "eismoinfo.lt atnaujinta: $works darbai, $weather KOS, $cams kameros"
+                }
+            } else if (showToast && result.errorMessage != null) {
+                _snackbarMessage.value = result.errorMessage
+            }
+        }
+    }
+
     fun clearSnackbar() {
         _snackbarMessage.value = null
     }
@@ -519,7 +632,7 @@ class TrasaViewModel(
         _driveMode.value = DriveMode.FREE_DRIVE
         val t = _telemetry.value
         focusMapOn(t.latitude, t.longitude)
-        refreshAutoSpeedLimitIfNeeded(t.latitude, t.longitude, force = true)
+        refreshAutoSpeedLimitIfNeeded(t.latitude, t.longitude, t.heading, t.speedKmh, force = true)
         syncBridgeNavigationState()
         viewModelScope.launch { syncMyLocationToCloud(force = true) }
     }
@@ -584,7 +697,7 @@ class TrasaViewModel(
                 _distanceToNextStepMeters.value = primary.steps.firstOrNull()?.distanceMeters ?: primary.totalDistanceMeters
                 _driveMode.value = DriveMode.ROUTE_NAVIGATION
                 focusMapOn(t.latitude, t.longitude)
-                refreshAutoSpeedLimitIfNeeded(t.latitude, t.longitude, force = true)
+                refreshAutoSpeedLimitIfNeeded(t.latitude, t.longitude, t.heading, t.speedKmh, force = true)
                 syncBridgeNavigationState()
                 syncMyLocationToCloud(force = true)
             }.onFailure { err ->
@@ -676,8 +789,13 @@ class TrasaViewModel(
         }
         addressSearchJob = viewModelScope.launch {
             _addressSearching.value = true
-            delay(300L)
-            val results = OsrmRoutingClient.searchAddressLithuania(cleaned)
+            delay(280L)
+            val t = _telemetry.value
+            val results = OsrmRoutingClient.searchAddressLithuania(
+                query = cleaned,
+                biasLat = t.latitude,
+                biasLng = t.longitude
+            )
             _addressSuggestions.value = results
             _addressSearching.value = false
         }
@@ -944,27 +1062,91 @@ class TrasaViewModel(
         }
     }
 
-    private fun refreshAutoSpeedLimitIfNeeded(lat: Double, lng: Double, force: Boolean = false) {
-        // First synchronously resolve from cached road geometry (0 ms latency!)
-        val (_, cachedSpeed) = OsmRoadDataClient.snapAndResolveSpeedFromCache(lat, lng)
-        if (cachedSpeed != null) {
-            _osmAutoRoadSpeed.value = cachedSpeed
+    private fun applyCandidateRoadSpeed(candidate: RoadSpeedInfo, fromNetwork: Boolean = false) {
+        val current = _osmAutoRoadSpeed.value
+        if (current == null || !candidate.isEstimated || fromNetwork && current.isEstimated) {
+            pendingEstimatedLimitKmh = null
+            pendingEstimatedCount = 0
+            _osmAutoRoadSpeed.value = candidate
+            return
         }
 
+        // If transitioning from an explicit maxspeed sign to an estimated fallback, require 2 agreeing samples
+        // so brief 1-second GPS drift at intersections or ramps never flickers the sign.
+        if (candidate.limitKmh == current.limitKmh) {
+            pendingEstimatedLimitKmh = null
+            pendingEstimatedCount = 0
+            if (candidate.roadName.isNotBlank() && current.roadName.isBlank()) {
+                _osmAutoRoadSpeed.value = current.copy(roadName = candidate.roadName)
+            }
+            return
+        }
+
+        if (pendingEstimatedLimitKmh == candidate.limitKmh) {
+            pendingEstimatedCount++
+        } else {
+            pendingEstimatedLimitKmh = candidate.limitKmh
+            pendingEstimatedCount = 1
+        }
+        if (pendingEstimatedCount >= 2) {
+            pendingEstimatedLimitKmh = null
+            pendingEstimatedCount = 0
+            _osmAutoRoadSpeed.value = candidate
+        }
+    }
+
+    private fun refreshAutoSpeedLimitIfNeeded(
+        lat: Double,
+        lng: Double,
+        headingDeg: Double = Double.NaN,
+        speedKmh: Int = 0,
+        force: Boolean = false
+    ) {
+        // 1. Synchronously resolve from 450m rolling spatial cache with driving heading (0 ms latency!)
+        val (_, cachedSpeed) = OsmRoadDataClient.snapAndResolveSpeedFromCache(
+            lat = lat,
+            lng = lng,
+            headingDeg = headingDeg,
+            speedKmh = speedKmh
+        )
+        if (cachedSpeed != null) {
+            applyCandidateRoadSpeed(cachedSpeed, fromNetwork = false)
+        }
+
+        // 2. Never cancel an in-flight Overpass request while driving fast (previously caused infinite cancellation at >72 km/h!)
         val now = System.currentTimeMillis()
+        if (!force && speedLimitJob?.isActive == true) {
+            return
+        }
+
         if (!force && !lastSpeedLimitQueryLat.isNaN() && !lastSpeedLimitQueryLng.isNaN()) {
             val moved = SectorSpeedEngine.haversineMeters(lastSpeedLimitQueryLat, lastSpeedLimitQueryLng, lat, lng)
-            // Only skip if BOTH moved < 20m AND < 3.5s elapsed since last Overpass query
-            if (moved < 20.0 && now - lastSpeedLimitQueryMs < 3500L) return
+            val elapsed = now - lastSpeedLimitQueryMs
+            // Fetch proactively before leaving our 450m rolling cache (>175m moved) OR if no cached road matched (>2.8s)
+            val needsCacheRefresh = moved >= 175.0 || (cachedSpeed == null && elapsed >= 2800L) || elapsed >= 18_000L
+            if (!needsCacheRefresh) return
         }
+
         lastSpeedLimitQueryLat = lat
         lastSpeedLimitQueryLng = lng
         lastSpeedLimitQueryMs = now
-        speedLimitJob?.cancel()
         speedLimitJob = viewModelScope.launch {
-            val info = OsmRoadDataClient.fetchRoadSpeedLimit(lat, lng)
+            val info = OsmRoadDataClient.fetchRoadSpeedLimit(
+                lat = lat,
+                lng = lng,
+                headingDeg = headingDeg,
+                speedKmh = speedKmh
+            )
             if (info != null) {
-                _osmAutoRoadSpeed.value = info
+                // Re-resolve against the freshest telemetry position after network return
+                val freshTelem = _telemetry.value
+                val (_, freshCached) = OsmRoadDataClient.snapAndResolveSpeedFromCache(
+                    lat = freshTelem.latitude,
+                    lng = freshTelem.longitude,
+                    headingDeg = freshTelem.heading,
+                    speedKmh = freshTelem.speedKmh
+                )
+                applyCandidateRoadSpeed(freshCached ?: info, fromNetwork = true)
                 syncBridgeNavigationState()
             }
         }
@@ -1083,20 +1265,23 @@ class TrasaViewModel(
                 }
             }
         } else {
-            // Free-drive / Idle mode road snapping (works even when no route is set and at all speeds!)
+            // Free-drive / Idle mode road snapping (heading-aware so intersections/overpasses don't steal snap!)
+            val headingHint = if (sample.speedKmh >= 7) sample.heading else prevTelemetry.heading
             val (cachedSnap, cachedSpeed) = OsmRoadDataClient.snapAndResolveSpeedFromCache(
                 lat = sample.latitude,
                 lng = sample.longitude,
+                headingDeg = headingHint,
+                speedKmh = sample.speedKmh,
                 maxSnapMeters = 36.0
             )
             if (cachedSpeed != null) {
-                _osmAutoRoadSpeed.value = cachedSpeed
+                applyCandidateRoadSpeed(cachedSpeed, fromNetwork = false)
             }
             if (cachedSnap != null) {
                 resolvedLat = cachedSnap.lat
                 resolvedLng = cachedSnap.lng
                 snappedRoadBearingDeg = cachedSnap.segmentBearingDeg
-                isBidirectionalRoadSegment = true
+                isBidirectionalRoadSegment = cachedSnap.isBidirectional
             } else if (nowMs <= lastFreeDriveSnapValidUntilMs && !lastFreeDriveSnapRawLat.isNaN()) {
                 val movedSinceAnchor = SectorSpeedEngine.haversineMeters(
                     lastFreeDriveSnapRawLat,
@@ -1182,8 +1367,14 @@ class TrasaViewModel(
             forceLoadPoisAround(resolvedLat, resolvedLng)
         }
 
-        // Query automatic road speed limit from openmap.lt / OSM maxspeed tags
-        refreshAutoSpeedLimitIfNeeded(resolvedLat, resolvedLng, force = _osmAutoRoadSpeed.value == null)
+        // Query heading-aligned road speed limit from OSM / OSRM + rolling 450m cache
+        refreshAutoSpeedLimitIfNeeded(
+            lat = resolvedLat,
+            lng = resolvedLng,
+            headingDeg = resolvedHeading,
+            speedKmh = sample.speedKmh,
+            force = _osmAutoRoadSpeed.value == null
+        )
 
         // Advance active OSRM turn-by-turn route if navigating
         updateActiveRouteProgress(resolvedLat, resolvedLng, sample.speedMps)

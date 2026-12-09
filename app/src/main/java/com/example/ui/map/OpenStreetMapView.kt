@@ -22,14 +22,19 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Construction
 import androidx.compose.material.icons.filled.LocalCarWash
 import androidx.compose.material.icons.filled.LocalGasStation
 import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.LocalPolice
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Traffic
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -86,6 +91,8 @@ import com.example.data.CarMeet
 import com.example.data.DestinationPin
 import com.example.data.DriveMode
 import com.example.data.DriverLocation
+import com.example.data.EismoinfoCategory
+import com.example.data.EismoinfoItem
 import com.example.data.NavigationRoute
 import com.example.data.RoadAlert
 import com.example.data.SectorDirection
@@ -183,6 +190,14 @@ private data class PoiCluster(
     val items: List<AutomotivePoi>
 )
 
+private data class EismoinfoCluster(
+    val x: Float,
+    val y: Float,
+    val lat: Double,
+    val lng: Double,
+    val items: List<EismoinfoItem>
+)
+
 @Composable
 fun rememberOsmImageLoader(): ImageLoader {
     val context = LocalContext.current
@@ -233,6 +248,7 @@ fun OpenStreetMapView(
     sectors: List<SpeedSector>,
     meets: List<CarMeet>,
     automotivePois: List<AutomotivePoi> = emptyList(),
+    eismoinfoItems: List<EismoinfoItem> = emptyList(),
     showMeets: Boolean,
     recordingRoutePoints: List<Pair<Double, Double>>,
     activeRoute: NavigationRoute? = null,
@@ -248,6 +264,7 @@ fun OpenStreetMapView(
     onDriverClick: (DriverLocation) -> Unit,
     onMeetClick: (CarMeet) -> Unit,
     onPoiClick: (AutomotivePoi) -> Unit = {},
+    onEismoinfoClick: (EismoinfoItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -601,6 +618,15 @@ fun OpenStreetMapView(
             marginPx = cullMarginPx,
             cellPx = clusterCellPx,
             enableCluster = effZoom < 14.0f,
+            project = ::latLngToScreen
+        )
+        val eismoinfoClusters = buildEismoinfoClusters(
+            items = eismoinfoItems,
+            widthPxF = widthPxF,
+            heightPxF = heightPxF,
+            marginPx = cullMarginPx,
+            cellPx = clusterCellPx,
+            enableCluster = effZoom < 12.0f,
             project = ::latLngToScreen
         )
 
@@ -1010,6 +1036,116 @@ fun OpenStreetMapView(
                     }
                 }
 
+                // D2. Official eismoinfo.lt (Via Lietuva) Road Works Polylines, KOS Weather, Cameras, Conditions & Flow
+                eismoinfoItems.forEach { item ->
+                    if (item.polylinePoints.size < 2) return@forEach
+                    val firstScreen = latLngToScreen(item.polylinePoints.first().first, item.polylinePoints.first().second)
+                    val lastScreen = latLngToScreen(item.polylinePoints.last().first, item.polylinePoints.last().second)
+                    val midScreen = latLngToScreen(item.latitude, item.longitude)
+                    val visible = isPointNearViewport(firstScreen, widthPxF, heightPxF, cullMarginPx * 2f) ||
+                        isPointNearViewport(lastScreen, widthPxF, heightPxF, cullMarginPx * 2f) ||
+                        isPointNearViewport(midScreen, widthPxF, heightPxF, cullMarginPx * 2f)
+                    if (!visible) return@forEach
+
+                    val polyPts = item.polylinePoints.map { latLngToScreen(it.first, it.second) }
+                    val ePath = Path().apply {
+                        moveTo(polyPts.first().x, polyPts.first().y)
+                        for (idx in 1 until polyPts.size) {
+                            lineTo(polyPts[idx].x, polyPts[idx].y)
+                        }
+                    }
+                    val lineAccent = eismoinfoAccentColor(item.category)
+                    drawPath(
+                        path = ePath,
+                        color = lineAccent.copy(alpha = 0.25f),
+                        style = Stroke(width = 11f * densityPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                    drawPath(
+                        path = ePath,
+                        color = lineAccent,
+                        style = Stroke(
+                            width = 3.5f * densityPx,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = sectorDash
+                        )
+                    )
+                }
+
+                eismoinfoClusters.forEach { cluster ->
+                    val center = Offset(cluster.x, cluster.y)
+                    if (cluster.items.size == 1) {
+                        val item = cluster.items.first()
+                        val accent = eismoinfoItemAccentColor(item)
+                        val glyph = eismoinfoGlyph(item)
+                        val isTempPill = item.category == EismoinfoCategory.WEATHER_STATIONS && item.airTempC != null
+                        rotate(degrees = counterRotateDeg, pivot = center) {
+                            if (isTempPill) {
+                                val textW = badgeTextPaint.measureText(glyph)
+                                val pillW = (textW + 14f * densityPx).coerceAtLeast(36f * densityPx)
+                                val pillH = 22f * densityPx
+                                val tl = Offset(center.x - pillW / 2f, center.y - pillH / 2f)
+                                drawRoundRect(
+                                    color = AsphaltBlack.copy(alpha = 0.94f),
+                                    topLeft = tl,
+                                    size = Size(pillW, pillH),
+                                    cornerRadius = CornerRadius(11f * densityPx, 11f * densityPx)
+                                )
+                                drawRoundRect(
+                                    color = accent,
+                                    topLeft = tl,
+                                    size = Size(pillW, pillH),
+                                    cornerRadius = CornerRadius(11f * densityPx, 11f * densityPx),
+                                    style = Stroke(width = 1.8f * densityPx)
+                                )
+                                badgeTextPaint.color = accent.toArgb()
+                                val baselineY = center.y - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
+                                drawContext.canvas.nativeCanvas.drawText(glyph, center.x, baselineY, badgeTextPaint)
+                            } else {
+                                val r = 13.5f * densityPx
+                                drawCircle(color = accent.copy(alpha = 0.20f), radius = r + 3f * densityPx, center = center)
+                                drawCircle(color = AsphaltBlack.copy(alpha = 0.94f), radius = r, center = center)
+                                drawCircle(color = accent, radius = r, center = center, style = Stroke(width = 2f * densityPx))
+                                smallGlyphPaint.color = accent.toArgb()
+                                val baselineY = center.y - (smallGlyphPaint.descent() + smallGlyphPaint.ascent()) / 2f
+                                drawContext.canvas.nativeCanvas.drawText(glyph, center.x, baselineY, smallGlyphPaint)
+                            }
+                        }
+                        hitTargets += MarkerHitTarget(
+                            x = center.x,
+                            y = center.y,
+                            radiusPx = hitRadius,
+                            priority = 2,
+                            onHit = { onEismoinfoClick(item) }
+                        )
+                    } else {
+                        val accent = eismoinfoAccentColor(cluster.items.first().category)
+                        val r = 15.5f * densityPx
+                        rotate(degrees = counterRotateDeg, pivot = center) {
+                            drawCircle(color = accent.copy(alpha = 0.22f), radius = r + 3.5f * densityPx, center = center)
+                            drawCircle(color = AsphaltBlack.copy(alpha = 0.94f), radius = r, center = center)
+                            drawCircle(color = accent, radius = r, center = center, style = Stroke(width = 2.2f * densityPx))
+                            badgeTextPaint.color = accent.toArgb()
+                            val baselineY = center.y - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
+                            drawContext.canvas.nativeCanvas.drawText(
+                                cluster.items.size.toString(),
+                                center.x,
+                                baselineY,
+                                badgeTextPaint
+                            )
+                        }
+                        hitTargets += MarkerHitTarget(
+                            x = center.x,
+                            y = center.y,
+                            radiusPx = hitRadius,
+                            priority = 2,
+                            onHit = {
+                                latestOnCameraChange(cluster.lat, cluster.lng, (effZoom + 2.2f).coerceAtMost(15.5f))
+                            }
+                        )
+                    }
+                }
+
                 // E. KTVIS & Community Road Alert Pins / Clusters (exact-centered, 60 FPS!)
                 alertClusters.forEach { cluster ->
                     val center = Offset(cluster.x, cluster.y)
@@ -1217,7 +1353,7 @@ fun OpenStreetMapView(
                 .padding(bottom = 4.dp)
         ) {
             Text(
-                text = "© OpenStreetMap • KTVIS • OSRM",
+                text = "© OpenStreetMap • KTVIS • eismoinfo.lt • OSRM",
                 fontSize = 9.5.sp,
                 color = TextSecondary,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1450,6 +1586,57 @@ private fun buildPoiClusters(
     }
 }
 
+private fun buildEismoinfoClusters(
+    items: List<EismoinfoItem>,
+    widthPxF: Float,
+    heightPxF: Float,
+    marginPx: Float,
+    cellPx: Float,
+    enableCluster: Boolean,
+    project: (Double, Double) -> Offset
+): List<EismoinfoCluster> {
+    if (items.isEmpty()) return emptyList()
+    if (!enableCluster) {
+        val result = ArrayList<EismoinfoCluster>()
+        for (item in items) {
+            val pt = project(item.latitude, item.longitude)
+            if (isPointNearViewport(pt, widthPxF, heightPxF, marginPx)) {
+                result += EismoinfoCluster(pt.x, pt.y, item.latitude, item.longitude, listOf(item))
+            }
+        }
+        return result
+    }
+    val buckets = HashMap<Long, MutableList<Pair<EismoinfoItem, Offset>>>()
+    for (item in items) {
+        val pt = project(item.latitude, item.longitude)
+        if (!isPointNearViewport(pt, widthPxF, heightPxF, marginPx)) continue
+        val gx = floor(pt.x / cellPx).toLong()
+        val gy = floor(pt.y / cellPx).toLong()
+        val key = (gx shl 32) xor (gy and 0xFFFFFFFFL)
+        buckets.getOrPut(key) { ArrayList(4) }.add(item to pt)
+    }
+    return buckets.values.map { list ->
+        var sx = 0f
+        var sy = 0f
+        var sLat = 0.0
+        var sLng = 0.0
+        for ((item, pt) in list) {
+            sx += pt.x
+            sy += pt.y
+            sLat += item.latitude
+            sLng += item.longitude
+        }
+        val n = list.size
+        EismoinfoCluster(
+            x = sx / n,
+            y = sy / n,
+            lat = sLat / n,
+            lng = sLng / n,
+            items = list.map { it.first }
+        )
+    }
+}
+
 /**
  * Reusable interactive OpenStreetMap location picker for creating Meets/Spots at any chosen map point.
  */
@@ -1562,6 +1749,40 @@ fun poiIcon(type: AutomotivePoiType): ImageVector = when (type) {
     AutomotivePoiType.CAR_WASH_AUTO -> Icons.Filled.LocalCarWash
     AutomotivePoiType.FUEL -> Icons.Filled.LocalGasStation
     AutomotivePoiType.PARKING_REST -> Icons.Filled.LocalParking
+}
+
+fun eismoinfoAccentColor(category: EismoinfoCategory): Color = when (category) {
+    EismoinfoCategory.ROAD_WORKS -> Color(0xFFFF6D00)
+    EismoinfoCategory.WEATHER_STATIONS -> Color(0xFF00E5FF)
+    EismoinfoCategory.ROAD_CAMERAS -> Color(0xFFB388FF)
+    EismoinfoCategory.DRIVING_CONDITIONS -> Color(0xFF40C4FF)
+    EismoinfoCategory.TRAFFIC_INTENSITY -> Color(0xFF69F0AE)
+}
+
+fun eismoinfoItemAccentColor(item: EismoinfoItem): Color {
+    if (item.category == EismoinfoCategory.WEATHER_STATIONS && item.roadTempC != null && item.roadTempC <= 0.5) {
+        return Color(0xFF80D8FF)
+    }
+    return eismoinfoAccentColor(item.category)
+}
+
+fun eismoinfoGlyph(item: EismoinfoItem): String = when (item.category) {
+    EismoinfoCategory.ROAD_WORKS -> item.speedLimitKmh?.toString() ?: "D"
+    EismoinfoCategory.WEATHER_STATIONS -> item.airTempC?.let {
+        val rounded = it.roundToInt()
+        if (rounded > 0) "+${rounded}°" else "${rounded}°"
+    } ?: "O"
+    EismoinfoCategory.ROAD_CAMERAS -> "K"
+    EismoinfoCategory.DRIVING_CONDITIONS -> "!"
+    EismoinfoCategory.TRAFFIC_INTENSITY -> item.avgTrafficSpeedKmh?.toString() ?: "S"
+}
+
+fun eismoinfoIcon(category: EismoinfoCategory): ImageVector = when (category) {
+    EismoinfoCategory.ROAD_WORKS -> Icons.Filled.Construction
+    EismoinfoCategory.WEATHER_STATIONS -> Icons.Filled.Thermostat
+    EismoinfoCategory.ROAD_CAMERAS -> Icons.Filled.Videocam
+    EismoinfoCategory.DRIVING_CONDITIONS -> Icons.Filled.AcUnit
+    EismoinfoCategory.TRAFFIC_INTENSITY -> Icons.Filled.Timeline
 }
 
 fun parseHexColor(hex: String, fallback: Color): Color {

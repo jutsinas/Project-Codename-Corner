@@ -20,6 +20,14 @@ enum class AutomotivePoiType(val labelLt: String, val shortLabelLt: String) {
     PARKING_REST("Aikštelė / poilsis", "Aikštelė")
 }
 
+enum class EismoinfoCategory(val labelLt: String, val shortLabelLt: String) {
+    ROAD_WORKS("Kelio darbai ir ribojimai", "Darbai"),
+    WEATHER_STATIONS("Oro stotelės (KOS)", "Orai KOS"),
+    ROAD_CAMERAS("Kelio kameros", "Kameros"),
+    DRIVING_CONDITIONS("Eismo sąlygos ir įvykiai", "Sąlygos"),
+    TRAFFIC_INTENSITY("Eismo intensyvumas", "Srautas")
+}
+
 enum class DriveMode {
     IDLE,
     FREE_DRIVE,
@@ -370,10 +378,38 @@ data class AutomotivePoi(
     val details: String = ""
 )
 
+data class EismoinfoItem(
+    val id: String,
+    val category: EismoinfoCategory,
+    val title: String,
+    val subtitle: String = "",
+    val roadNumber: String = "",
+    val roadKm: String = "",
+    val details: String = "",
+    val latitude: Double,
+    val longitude: Double,
+    val polylinePoints: List<Pair<Double, Double>> = emptyList(),
+    val speedLimitKmh: Int? = null,
+    val imageUrl: String = "",
+    val fallbackImageUrl: String = "",
+    val airTempC: Double? = null,
+    val roadTempC: Double? = null,
+    val windSpeedMs: Double? = null,
+    val roadSurfaceState: String = "",
+    val precipitation: String = "",
+    val avgTrafficSpeedKmh: Int? = null,
+    val trafficVolumePerHour: Int? = null,
+    val validFromLabel: String = "",
+    val validUntilLabel: String = "",
+    val updatedAtLabel: String = ""
+)
+
 data class RoadSpeedInfo(
     val limitKmh: Int,
     val roadName: String = "",
-    val isEstimated: Boolean = false
+    val isEstimated: Boolean = false,
+    val sourceLabel: String = "OSM",
+    val wayId: Long = 0L
 )
 
 data class RouteStep(

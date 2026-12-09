@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.TurnRight
 import androidx.compose.material.icons.filled.TurnSlightLeft
 import androidx.compose.material.icons.filled.TurnSlightRight
 import androidx.compose.material.icons.filled.UTurnLeft
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,23 +52,36 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.example.data.AddressSearchResult
 import com.example.data.AutomotivePoi
 import com.example.data.AutomotivePoiType
 import com.example.data.DestinationPin
+import com.example.data.EismoinfoCategory
+import com.example.data.EismoinfoItem
 import com.example.data.NavigationRoute
 import com.example.data.RoadAlert
 import com.example.data.RouteStep
@@ -497,17 +513,22 @@ fun TopAddressSearchBar(
 }
 
 /**
- * Unified Map Layers & Locations Filter Bottom Sheet Content (KTVIS, Car Washes, Fuel, Parking, Meets).
+ * Unified Map Layers & Locations Filter Bottom Sheet Content (KTVIS, eismoinfo.lt, Car Washes, Fuel, Parking, Meets).
  */
 @Composable
 fun MapFiltersSheetContent(
     ktvisEnabled: Boolean,
     ktvisLoading: Boolean,
+    enabledEismoinfoCategories: Set<EismoinfoCategory>,
+    eismoinfoCounts: Map<EismoinfoCategory, Int>,
+    eismoinfoLoading: Boolean,
     enabledPoiTypes: Set<AutomotivePoiType>,
     poisLoading: Boolean,
     showMeets: Boolean,
     meetsCount: Int,
     onToggleKtvis: () -> Unit,
+    onToggleEismoinfoCategory: (EismoinfoCategory) -> Unit,
+    onRefreshEismoinfo: () -> Unit,
     onTogglePoiType: (AutomotivePoiType) -> Unit,
     onToggleMeets: () -> Unit,
     onClose: () -> Unit
@@ -515,6 +536,7 @@ fun MapFiltersSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 8.dp)
     ) {
         Row(
@@ -529,7 +551,7 @@ fun MapFiltersSheetContent(
                     color = TextPrimary
                 )
                 Text(
-                    text = "Pasirink, kurias vietas ir matuoklius rodyti žemėlapyje.",
+                    text = "Pasirink, kurias vietas, matuoklius ir eismoinfo.lt sluoksnius rodyti.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
@@ -550,7 +572,65 @@ fun MapFiltersSheetContent(
             onToggle = onToggleKtvis,
             testTag = "filter_toggle_ktvis"
         )
+
+        Spacer(Modifier.height(14.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = if (eismoinfoLoading) "EISMOINFO.LT (ATNAUJINAMA...)" else "EISMOINFO.LT (VIA LIETUVA)",
+                style = MaterialTheme.typography.labelMedium,
+                color = NitroCyan,
+                fontWeight = FontWeight.ExtraBold
+            )
+            TextButton(
+                onClick = onRefreshEismoinfo,
+                enabled = !eismoinfoLoading,
+                modifier = Modifier.testTag("refresh_eismoinfo_button")
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = "Atnaujinti eismoinfo.lt", tint = AcidLime, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Atnaujinti", color = AcidLime, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+
+        val eismoDescriptions = mapOf(
+            EismoinfoCategory.ROAD_WORKS to "Remontai, uždarymai ir laikini greičio ribojimai",
+            EismoinfoCategory.WEATHER_STATIONS to "Oro ir dangos temperatūra, vėjas, kelio būklė",
+            EismoinfoCategory.ROAD_CAMERAS to "Tiesioginiai valstybinių kelių kamerų vaizdai",
+            EismoinfoCategory.DRIVING_CONDITIONS to "Slidžios atkarpos, žiemos sąlygos ir įvykiai",
+            EismoinfoCategory.TRAFFIC_INTENSITY to "Vidutinis srauto greitis ir automobilių skaičius"
+        )
+
+        EismoinfoCategory.entries.forEachIndexed { idx, category ->
+            val count = eismoinfoCounts[category] ?: 0
+            val titleWithCount = if (count > 0) "${category.labelLt} ($count)" else category.labelLt
+            MapFilterToggleRow(
+                title = titleWithCount,
+                subtitle = eismoDescriptions[category].orEmpty(),
+                icon = eismoinfoIcon(category),
+                accent = eismoinfoAccentColor(category),
+                checked = category in enabledEismoinfoCategories,
+                onToggle = { onToggleEismoinfoCategory(category) },
+                testTag = "filter_toggle_eismo_${category.name.lowercase()}"
+            )
+            if (idx < EismoinfoCategory.entries.lastIndex) {
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = "VIETOS IR PASLAUGOS",
+            style = MaterialTheme.typography.labelMedium,
+            color = TextSecondary,
+            fontWeight = FontWeight.ExtraBold
+        )
         Spacer(Modifier.height(8.dp))
+
         MapFilterToggleRow(
             title = if (poisLoading && AutomotivePoiType.CAR_WASH_SELF in enabledPoiTypes) "Savitarnos plovyklos..." else "Savitarnos plovyklos",
             subtitle = "Savitarnos automobilių plovyklos šalia",
@@ -814,6 +894,330 @@ fun AutomotivePoiSheetContent(
             Text("Važiuoti čia", fontWeight = FontWeight.ExtraBold)
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * Rich detail bottom sheet content for live eismoinfo.lt (Via Lietuva) road items:
+ * CCTV live camera snapshots, KOS weather telemetry, road works & temporary speed limits,
+ * driving conditions, and traffic intensity counters.
+ */
+@Composable
+fun EismoinfoDetailSheetContent(
+    item: EismoinfoItem,
+    distanceMeters: Double,
+    routeLoading: Boolean,
+    onNavigateClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val accent = eismoinfoItemAccentColor(item)
+    var cameraReloadNonce by remember(item.id) { mutableIntStateOf(0) }
+    var useFallbackCameraUrl by remember(item.id) { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 10.dp)
+            .testTag("eismoinfo_detail_sheet")
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.16f))
+                    .border(1.5.dp, accent, CircleShape)
+            ) {
+                Icon(eismoinfoIcon(item.category), contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${item.category.labelLt} • ${formatNavDistance(distanceMeters)}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = accent
+                )
+            }
+            if (item.speedLimitKmh != null) {
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .border(4.dp, RadarCrimson, CircleShape)
+                ) {
+                    Text(
+                        text = "${item.speedLimitKmh}",
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp,
+                        color = AsphaltBlack
+                    )
+                }
+            }
+        }
+
+        // 1. Live CCTV Road Camera Snapshot
+        if (item.category == EismoinfoCategory.ROAD_CAMERAS && item.imageUrl.isNotBlank()) {
+            Spacer(Modifier.height(14.dp))
+            val activeUrl = if (useFallbackCameraUrl && item.fallbackImageUrl.isNotBlank()) {
+                item.fallbackImageUrl
+            } else {
+                item.imageUrl
+            }
+            val cacheBustedUrl = if (activeUrl.contains("?")) {
+                "$activeUrl&_t=$cameraReloadNonce"
+            } else {
+                "$activeUrl?_t=$cameraReloadNonce"
+            }
+
+            Surface(
+                color = CarbonElevated,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            ) {
+                Column {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(cacheBustedUrl)
+                            .memoryCachePolicy(CachePolicy.DISABLED)
+                            .diskCachePolicy(CachePolicy.DISABLED)
+                            .crossfade(true)
+                            .listener(
+                                onError = { _, _ ->
+                                    if (!useFallbackCameraUrl && item.fallbackImageUrl.isNotBlank()) {
+                                        useFallbackCameraUrl = true
+                                    }
+                                }
+                            )
+                            .build(),
+                        contentDescription = "Tiesioginis kelio kameros vaizdas",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(210.dp)
+                            .background(AsphaltBlack)
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = if (item.updatedAtLabel.isNotBlank()) "Atnaujinta: ${item.updatedAtLabel}" else "Tiesioginis vaizdas iš eismoinfo.lt",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                        TextButton(
+                            onClick = { cameraReloadNonce++ },
+                            modifier = Modifier.testTag("reload_eismoinfo_camera_button")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, tint = AcidLime, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Atnaujinti", color = AcidLime, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. KOS Road Weather Telemetry Grid
+        if (item.airTempC != null || item.roadTempC != null || item.windSpeedMs != null) {
+            Spacer(Modifier.height(14.dp))
+            if (item.roadTempC != null && item.roadTempC <= 0.5) {
+                Surface(
+                    color = RadarCrimson.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .border(1.dp, RadarCrimson.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Filled.Warning, contentDescription = null, tint = RadarCrimson, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Dėmesio - galima plikledžio / slidžios dangos rizika!",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RadarCrimson,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                item.airTempC?.let { temp ->
+                    EismoinfoMetricTile(
+                        label = "ORAS",
+                        value = String.format(Locale.US, "%.1f°C", temp),
+                        accent = NitroCyan,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                item.roadTempC?.let { rTemp ->
+                    EismoinfoMetricTile(
+                        label = "DANGA",
+                        value = String.format(Locale.US, "%.1f°C", rTemp),
+                        accent = if (rTemp <= 0.5) Color(0xFF80D8FF) else AcidLime,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                item.windSpeedMs?.let { wind ->
+                    EismoinfoMetricTile(
+                        label = "VĖJAS",
+                        value = String.format(Locale.US, "%.1f m/s", wind),
+                        accent = AmberFlash,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 3. Traffic Intensity Metrics Grid
+        if (item.avgTrafficSpeedKmh != null || item.trafficVolumePerHour != null) {
+            Spacer(Modifier.height(14.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                item.avgTrafficSpeedKmh?.let { spd ->
+                    EismoinfoMetricTile(
+                        label = "VID. GREITIS",
+                        value = "$spd km/h",
+                        accent = AcidLime,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                item.trafficVolumePerHour?.let { vol ->
+                    EismoinfoMetricTile(
+                        label = "SRAUTAS",
+                        value = "$vol aut./v",
+                        accent = NitroCyan,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        if (item.roadNumber.isNotBlank() || item.roadKm.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = listOfNotNull(
+                    item.roadNumber.takeIf { it.isNotBlank() }?.let { "Kelias: $it" },
+                    item.roadKm.takeIf { it.isNotBlank() }?.let { "Kilometras: $it km" }
+                ).joinToString(" • "),
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        if (item.roadSurfaceState.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text("Kelio dangos būklė: ${item.roadSurfaceState}", style = MaterialTheme.typography.bodyMedium, color = NitroCyan)
+        }
+        if (item.precipitation.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text("Krituliai: ${item.precipitation}", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        }
+        if (item.details.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(item.details, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+        }
+        if (item.validFromLabel.isNotBlank() || item.validUntilLabel.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            val period = listOf(item.validFromLabel, item.validUntilLabel).filter { it.isNotBlank() }.joinToString(" - ")
+            Text("Galioja: $period", style = MaterialTheme.typography.bodySmall, color = AmberFlash)
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Surface(
+            color = CarbonElevated,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, ChromeOutline, RoundedCornerShape(12.dp))
+        ) {
+            Text(
+                text = "Oficialūs realaus laiko duomenys iš eismoinfo.lt (AB „Via Lietuva“).",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Button(
+            onClick = onNavigateClick,
+            enabled = !routeLoading,
+            colors = ButtonDefaults.buttonColors(containerColor = AcidLime, contentColor = OnAcidLime),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .testTag("eismoinfo_navigate_button")
+        ) {
+            Icon(Icons.Filled.Navigation, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Važiuoti čia", fontWeight = FontWeight.ExtraBold)
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun EismoinfoMetricTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = CarbonElevated,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp,
+                color = TextSecondary,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = value,
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 16.sp,
+                color = accent,
+                maxLines = 1
+            )
+        }
     }
 }
 

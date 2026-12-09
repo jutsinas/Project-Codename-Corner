@@ -101,10 +101,13 @@ import com.example.data.AutomotivePoiType
 import com.example.data.CarMeet
 import com.example.data.DriveMode
 import com.example.data.DriverLocation
+import com.example.data.EismoinfoCategory
+import com.example.data.EismoinfoItem
 import com.example.data.NavigationRoute
 import com.example.data.RoadAlert
 import com.example.data.SectorAlertLevel
 import com.example.data.SpeedSector
+import com.example.telemetry.RoadSnapper
 import com.example.telemetry.SectorSpeedEngine
 import com.example.ui.theme.AcidLime
 import com.example.ui.theme.AmberFlash
@@ -167,6 +170,15 @@ fun MapRadarScreen(
     val visiblePois by viewModel.visibleAutomotivePois.collectAsStateWithLifecycle()
     val enabledPoiTypes by viewModel.enabledPoiTypes.collectAsStateWithLifecycle()
     val poisLoading by viewModel.poisLoading.collectAsStateWithLifecycle()
+
+    val allEismoinfoItems by viewModel.allEismoinfoItems.collectAsStateWithLifecycle()
+    val visibleEismoinfoItems by viewModel.visibleEismoinfoItems.collectAsStateWithLifecycle()
+    val enabledEismoinfoCategories by viewModel.enabledEismoinfoCategories.collectAsStateWithLifecycle()
+    val eismoinfoLoading by viewModel.eismoinfoLoading.collectAsStateWithLifecycle()
+
+    val eismoinfoCounts = remember(allEismoinfoItems) {
+        allEismoinfoItems.groupingBy { it.category }.eachCount()
+    }
 
     val isDriveMode = driveMode != DriveMode.IDLE
 
@@ -319,25 +331,32 @@ fun MapRadarScreen(
     var selectedDriver by remember { mutableStateOf<DriverLocation?>(null) }
     var selectedMeet by remember { mutableStateOf<CarMeet?>(null) }
     var selectedPoi by remember { mutableStateOf<AutomotivePoi?>(null) }
+    var selectedEismoinfoItem by remember { mutableStateOf<EismoinfoItem?>(null) }
     var meetPendingDelete by remember { mutableStateOf<CarMeet?>(null) }
 
-    val nearbySectorLimit = remember(telemetry.latitude, telemetry.longitude, sectors) {
+    val onRoadSectorLimit = remember(telemetry.latitude, telemetry.longitude, sectors) {
         sectors.firstOrNull { sector ->
-            val midLat = (sector.startLat + sector.endLat) / 2.0
-            val midLng = (sector.startLng + sector.endLng) / 2.0
-            SectorSpeedEngine.haversineMeters(telemetry.latitude, telemetry.longitude, sector.startLat, sector.startLng) <= 350.0 ||
-                SectorSpeedEngine.haversineMeters(telemetry.latitude, telemetry.longitude, midLat, midLng) <= 350.0
+            val pts = sector.decodedRoutePoints()
+            RoadSnapper.distanceToPolylineMeters(telemetry.latitude, telemetry.longitude, pts) <= 45.0
         }?.speedLimitKmh
     }
 
-    // Automatic speed limit: Active Sector -> openmap.lt/OSM road maxspeed -> Nearby Sector -> 50 km/h default
+    // High-accuracy speed limit fusion:
+    // Active Sector -> Admin override / Eismoinfo temp restriction / Heading-aligned OSM+OSRM -> Exact on-road sector -> 50 km/h default
     val currentSpeedLimitKmh = activeSector?.sector?.speedLimitKmh
         ?: autoRoadSpeed?.limitKmh
-        ?: nearbySectorLimit
+        ?: onRoadSectorLimit
         ?: 50
 
     val roadNameLabel = activeSector?.sector?.name
         ?: autoRoadSpeed?.roadName?.takeIf { it.isNotBlank() }
+
+    val speedLimitSourceLabel = when {
+        activeSector != null -> "Sektorius"
+        autoRoadSpeed != null -> autoRoadSpeed?.sourceLabel.orEmpty()
+        onRoadSectorLimit != null -> "KTVIS"
+        else -> ""
+    }
 
     val isInSpot = telemetry.manualSpotName.isNotBlank()
 
@@ -368,6 +387,7 @@ fun MapRadarScreen(
             sectors = sectors,
             meets = meets,
             automotivePois = visiblePois,
+            eismoinfoItems = visibleEismoinfoItems,
             showMeets = showMeets,
             recordingRoutePoints = recordingRoutePoints,
             activeRoute = activeRoute,
@@ -393,6 +413,7 @@ fun MapRadarScreen(
             onDriverClick = { selectedDriver = it },
             onMeetClick = { selectedMeet = it },
             onPoiClick = { selectedPoi = it },
+            onEismoinfoClick = { selectedEismoinfoItem = it },
             onSelectAlternativeRoute = { alt ->
                 viewModel.selectAlternativeRoute(alt)
             }
@@ -497,6 +518,7 @@ fun MapRadarScreen(
 
                 // Compact Single-Button "Filtrai" + GPS / Spot + Gyvai Row
                 val activeFiltersCount = (if (ktvisEnabled) 1 else 0) +
+                    enabledEismoinfoCategories.size +
                     enabledPoiTypes.size +
                     (if (showMeets) 1 else 0)
 
@@ -510,7 +532,7 @@ fun MapRadarScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         TopTogglePill(
-                            label = if (poisLoading || ktvisLoading) "Filtrai..." else "Filtrai ($activeFiltersCount)",
+                            label = if (poisLoading || ktvisLoading || eismoinfoLoading) "Filtrai..." else "Filtrai ($activeFiltersCount)",
                             icon = Icons.Filled.Tune,
                             active = activeFiltersCount > 0,
                             activeColor = AcidLime,
@@ -790,7 +812,8 @@ fun MapRadarScreen(
                     SpeedometerWithLimitBadge(
                         currentSpeedKmh = telemetry.speedKmh,
                         speedLimitKmh = currentSpeedLimitKmh,
-                        roadName = roadNameLabel
+                        roadName = roadNameLabel,
+                        sourceLabel = speedLimitSourceLabel
                     )
 
                     ExtendedFloatingActionButton(
@@ -832,6 +855,7 @@ fun MapRadarScreen(
                 currentSpeedKmh = telemetry.speedKmh,
                 speedLimitKmh = currentSpeedLimitKmh,
                 roadName = roadNameLabel,
+                sourceLabel = speedLimitSourceLabel,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(start = 14.dp, bottom = 18.dp)
@@ -923,7 +947,7 @@ fun MapRadarScreen(
         }
     }
 
-    // --- Unified Map Filters Sheet (KTVIS, Plovyklos, Degalinės, Aikštelės, Meets) ---
+    // --- Unified Map Filters Sheet (KTVIS, eismoinfo.lt, Plovyklos, Degalinės, Aikštelės, Meets) ---
     if (showFiltersSheet) {
         ModalBottomSheet(
             onDismissRequest = { showFiltersSheet = false },
@@ -932,11 +956,16 @@ fun MapRadarScreen(
             MapFiltersSheetContent(
                 ktvisEnabled = ktvisEnabled,
                 ktvisLoading = ktvisLoading,
+                enabledEismoinfoCategories = enabledEismoinfoCategories,
+                eismoinfoCounts = eismoinfoCounts,
+                eismoinfoLoading = eismoinfoLoading,
                 enabledPoiTypes = enabledPoiTypes,
                 poisLoading = poisLoading,
                 showMeets = showMeets,
                 meetsCount = meets.size,
                 onToggleKtvis = { viewModel.toggleKtvisLayer() },
+                onToggleEismoinfoCategory = { cat -> viewModel.toggleEismoinfoCategory(cat) },
+                onRefreshEismoinfo = { viewModel.refreshEismoinfoData(showToast = true) },
                 onTogglePoiType = { type -> viewModel.togglePoiTypes(setOf(type)) },
                 onToggleMeets = { showMeets = !showMeets },
                 onClose = { showFiltersSheet = false }
@@ -1067,6 +1096,31 @@ fun MapRadarScreen(
                     val target = poi
                     selectedPoi = null
                     viewModel.startRouteToPoint(target.latitude, target.longitude, target.name)
+                }
+            )
+        }
+    }
+
+    // --- Selected eismoinfo.lt (Via Lietuva) Detail Sheet ---
+    selectedEismoinfoItem?.let { item ->
+        ModalBottomSheet(
+            onDismissRequest = { selectedEismoinfoItem = null },
+            containerColor = CarbonSurface
+        ) {
+            val dist = SectorSpeedEngine.haversineMeters(
+                telemetry.latitude,
+                telemetry.longitude,
+                item.latitude,
+                item.longitude
+            )
+            EismoinfoDetailSheetContent(
+                item = item,
+                distanceMeters = dist,
+                routeLoading = routeLoading,
+                onNavigateClick = {
+                    val target = item
+                    selectedEismoinfoItem = null
+                    viewModel.startRouteToPoint(target.latitude, target.longitude, target.title)
                 }
             )
         }
@@ -1676,6 +1730,7 @@ private fun SpeedometerWithLimitBadge(
     currentSpeedKmh: Int,
     speedLimitKmh: Int,
     roadName: String?,
+    sourceLabel: String = "",
     modifier: Modifier = Modifier
 ) {
     val excessKmh = currentSpeedKmh - speedLimitKmh
@@ -1691,9 +1746,40 @@ private fun SpeedometerWithLimitBadge(
         else -> AcidLime
     }
 
-    Box(
-        modifier = modifier.padding(top = 14.dp, end = 14.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
     ) {
+        // Always-visible Lithuanian / EU circular road speed limit sign
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(if (isExceeding) 52.dp else 46.dp)
+                .clip(CircleShape)
+                .background(if (isExceeding) RadarCrimson.copy(alpha = 0.25f) else Color.Transparent)
+                .padding(if (isExceeding) 3.dp else 0.dp)
+                .testTag("speed_limit_popout_badge")
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(4.dp, RadarCrimson, CircleShape)
+            ) {
+                Text(
+                    text = "$speedLimitKmh",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = if (speedLimitKmh >= 100) 13.sp else 15.sp,
+                    color = AsphaltBlack,
+                    maxLines = 1
+                )
+            }
+        }
+
         Surface(
             color = CarbonSurface.copy(alpha = 0.94f),
             shape = RoundedCornerShape(20.dp),
@@ -1703,17 +1789,17 @@ private fun SpeedometerWithLimitBadge(
         ) {
             Column(
                 horizontalAlignment = Alignment.Start,
-                modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
             ) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         text = "$currentSpeedKmh",
                         fontFamily = JetBrainsMonoFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 30.sp,
+                        fontSize = 28.sp,
                         color = speedColor
                     )
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         text = "km/h",
                         style = MaterialTheme.typography.labelSmall,
@@ -1721,48 +1807,21 @@ private fun SpeedometerWithLimitBadge(
                         modifier = Modifier.padding(bottom = 5.dp)
                     )
                 }
-                if (!roadName.isNullOrBlank()) {
+                val caption = when {
+                    !roadName.isNullOrBlank() -> roadName.take(18)
+                    sourceLabel.isNotBlank() -> sourceLabel
+                    else -> null
+                }
+                if (caption != null) {
                     Text(
-                        text = roadName.take(18),
+                        text = caption,
                         style = MaterialTheme.typography.labelSmall,
                         fontSize = 10.sp,
-                        color = NitroCyan,
+                        color = if (sourceLabel == "eismoinfo.lt") AmberFlash else NitroCyan,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = isExceeding,
-            enter = scaleIn(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMedium
-                )
-            ) + fadeIn(),
-            exit = scaleOut() + fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .offset(x = 12.dp, y = (-12).dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Color.White)
-                    .border(3.dp, RadarCrimson, CircleShape)
-                    .testTag("speed_limit_popout_badge")
-            ) {
-                Text(
-                    text = "$speedLimitKmh",
-                    fontFamily = JetBrainsMonoFamily,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 11.sp,
-                    color = AsphaltBlack
-                )
             }
         }
     }

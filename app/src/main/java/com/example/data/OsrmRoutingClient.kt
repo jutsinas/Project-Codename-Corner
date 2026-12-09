@@ -1,9 +1,15 @@
 package com.example.data
 
+import android.content.Context
+import android.location.Address
+import android.location.Geocoder
+import android.os.Build
 import android.util.Log
 import com.example.telemetry.SectorSpeedEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -11,17 +17,38 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 /**
- * Keyless OSRM road routing + Nominatim short reverse geocoding client for Waze-style navigation.
+ * Keyless OSRM road routing + resilient multi-provider geocoding client:
+ * 1) Self-hosted server (if configured)
+ * 2) Photon by Komoot (purpose-built OSM autocomplete & reverse geocoder)
+ * 3) ArcGIS World Geocoding Service (keyless interactive Lithuania lookup)
+ * 4) OpenStreetMap Nominatim
+ * 5) Android system Geocoder (Google Play Services on-device fallback)
  */
 object OsrmRoutingClient {
     private const val TAG = "OsrmRoutingClient"
+    private const val USER_AGENT = "TRASA-Android/1.0 (com.j1.trasa.vkmrqp; Android)"
+
+    @Volatile
+    private var appContext: Context? = null
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val fastGeoClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
             .build()
     }
 
@@ -87,7 +114,7 @@ object OsrmRoutingClient {
                 val url = "$baseUrl/route/v1/driving/$coordSegment?overview=full&geometries=geojson&steps=true&alternatives=$alternativesFlag"
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "TRASAMotorsportApp/1.0 (Android)")
+                    .header("User-Agent", USER_AGENT)
                     .header("Accept", "application/json")
                     .build()
 
@@ -203,8 +230,318 @@ object OsrmRoutingClient {
         Result.failure(lastError ?: IllegalStateException("Maršruto serveris nepasiekiamas"))
     }
 
+    /**
+     * Resilient short reverse geocoder returning street + house + city instead of raw coordinates.
+     * Tries Photon -> ArcGIS World Geocoder -> Self-hosted/Nominatim -> Android Geocoder.
+     */
     suspend fun reverseGeocodeShort(lat: Double, lng: Double): String = withContext(Dispatchers.IO) {
         val fallback = String.format(Locale.US, "%.4f, %.4f", lat, lng)
+
+        // 1. Photon by Komoot (fast, OSM-based, mobile-friendly)
+        reverseGeocodePhoton(lat, lng)?.takeIf { it.isNotBlank() }?.let { return@withContext it.take(64) }
+
+        // 2. ArcGIS World Geocoder (keyless interactive lookup, very reliable)
+        reverseGeocodeArcGis(lat, lng)?.takeIf { it.isNotBlank() }?.let { return@withContext it.take(64) }
+
+        // 3. Self-hosted Nominatim or public Nominatim fallback
+        reverseGeocodeNominatim(lat, lng)?.takeIf { it.isNotBlank() }?.let { return@withContext it.take(64) }
+
+        // 4. Android native system Geocoder fallback
+        reverseGeocodeAndroidNative(lat, lng)?.takeIf { it.isNotBlank() }?.let { return@withContext it.take(64) }
+
+        fallback
+    }
+
+    /**
+     * Resilient forward address search scoped to Lithuania for the top navigation search bar,
+     * Waze add-stop dialog, Garage Home/Garage address search, and Android Auto.
+     * Tries Photon -> ArcGIS World Geocoder -> Self-hosted/Nominatim -> Android Geocoder.
+     */
+    suspend fun searchAddressLithuania(
+        query: String,
+        biasLat: Double = 55.1694,
+        biasLng: Double = 23.8813
+    ): List<AddressSearchResult> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return@withContext emptyList()
+
+        // 1. Photon by Komoot (built specifically for live search-as-you-type autocomplete)
+        val photonResults = searchAddressPhoton(trimmed, biasLat, biasLng)
+        if (photonResults.isNotEmpty()) return@withContext photonResults
+
+        // 2. ArcGIS World Geocoder (super reliable Lithuanian street, house & POI search)
+        val arcGisResults = searchAddressArcGis(trimmed, biasLat, biasLng)
+        if (arcGisResults.isNotEmpty()) return@withContext arcGisResults
+
+        // 3. Self-hosted or public Nominatim
+        val nominatimResults = searchAddressNominatim(trimmed)
+        if (nominatimResults.isNotEmpty()) return@withContext nominatimResults
+
+        // 4. Android native system Geocoder fallback
+        val androidResults = searchAddressAndroidNative(trimmed)
+        if (androidResults.isNotEmpty()) return@withContext androidResults
+
+        emptyList()
+    }
+
+    // --- Provider 1: Photon (Komoot / OpenStreetMap) ---
+
+    private fun reverseGeocodePhoton(lat: Double, lng: Double): String? {
+        return try {
+            val url = String.format(Locale.US, "https://photon.komoot.io/reverse?lat=%.5f&lon=%.5f", lat, lng)
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .build()
+            fastGeoClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val features = root.optJSONArray("features") ?: return null
+                if (features.length() == 0) return null
+                val props = features.optJSONObject(0)?.optJSONObject("properties") ?: return null
+                formatPhotonAddressLabel(props)
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Photon reverse geocode failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun searchAddressPhoton(
+        query: String,
+        biasLat: Double,
+        biasLng: Double
+    ): List<AddressSearchResult> {
+        return try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            // Lithuania bounding box: west=20.9, south=53.8, east=26.9, north=56.5
+            val url = String.format(
+                Locale.US,
+                "https://photon.komoot.io/api/?q=%s&limit=8&bbox=20.9,53.8,26.9,56.5&lat=%.4f&lon=%.4f",
+                encoded,
+                biasLat,
+                biasLng
+            )
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .build()
+            fastGeoClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val features = root.optJSONArray("features") ?: return emptyList()
+                val results = ArrayList<AddressSearchResult>(features.length())
+                val seenKeys = HashSet<String>()
+
+                for (i in 0 until features.length()) {
+                    val feat = features.optJSONObject(i) ?: continue
+                    val coords = feat.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
+                    if (coords.length() < 2) continue
+                    val lng = coords.optDouble(0, Double.NaN)
+                    val lat = coords.optDouble(1, Double.NaN)
+                    if (lat.isNaN() || lng.isNaN()) continue
+                    val props = feat.optJSONObject("properties") ?: continue
+
+                    val cc = props.optString("countrycode").uppercase(Locale.ROOT)
+                    if (cc.isNotBlank() && cc != "LT") continue
+
+                    val name = props.optString("name").trim()
+                    val street = props.optString("street").trim()
+                    val house = props.optString("housenumber").trim()
+                    val city = props.optString("city").trim()
+                        .ifBlank { props.optString("town").trim() }
+                        .ifBlank { props.optString("village").trim() }
+                        .ifBlank { props.optString("locality").trim() }
+                        .ifBlank { props.optString("county").trim() }
+                    val district = props.optString("district").trim()
+
+                    val streetWithHouse = listOfNotNull(
+                        street.takeIf { it.isNotBlank() },
+                        house.takeIf { it.isNotBlank() }
+                    ).joinToString(" ")
+
+                    val shortTitle = when {
+                        name.isNotBlank() && streetWithHouse.isNotBlank() && !name.equals(street, ignoreCase = true) -> name
+                        streetWithHouse.isNotBlank() -> streetWithHouse
+                        name.isNotBlank() -> name
+                        city.isNotBlank() -> city
+                        else -> continue
+                    }.take(60)
+
+                    val subtitleParts = buildList {
+                        if (streetWithHouse.isNotBlank() && !streetWithHouse.equals(shortTitle, ignoreCase = true)) {
+                            add(streetWithHouse)
+                        }
+                        if (district.isNotBlank() && !district.equals(shortTitle, ignoreCase = true) && !district.equals(city, ignoreCase = true)) {
+                            add(district)
+                        }
+                        if (city.isNotBlank() && !city.equals(shortTitle, ignoreCase = true)) {
+                            add(city)
+                        }
+                    }
+                    val subtitle = subtitleParts.joinToString(", ").take(80)
+                    val displayName = listOfNotNull(
+                        shortTitle.takeIf { it.isNotBlank() },
+                        subtitle.takeIf { it.isNotBlank() }
+                    ).joinToString(", ").take(120)
+
+                    val dedupKey = "${shortTitle.lowercase(Locale.ROOT)}|${subtitle.lowercase(Locale.ROOT)}"
+                    if (seenKeys.add(dedupKey)) {
+                        results += AddressSearchResult(
+                            displayName = displayName,
+                            shortTitle = shortTitle,
+                            subtitle = subtitle,
+                            lat = lat,
+                            lng = lng
+                        )
+                    }
+                    if (results.size >= 6) break
+                }
+                results
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Photon search failed: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private fun formatPhotonAddressLabel(props: JSONObject): String? {
+        val name = props.optString("name").trim()
+        val street = props.optString("street").trim()
+        val house = props.optString("housenumber").trim()
+        val city = props.optString("city").trim()
+            .ifBlank { props.optString("town").trim() }
+            .ifBlank { props.optString("village").trim() }
+            .ifBlank { props.optString("locality").trim() }
+            .ifBlank { props.optString("county").trim() }
+
+        val streetWithHouse = listOfNotNull(
+            street.takeIf { it.isNotBlank() },
+            house.takeIf { it.isNotBlank() }
+        ).joinToString(" ")
+
+        val primary = streetWithHouse.ifBlank { name }
+        val combined = listOfNotNull(
+            primary.takeIf { it.isNotBlank() },
+            city.takeIf { it.isNotBlank() && !it.equals(primary, ignoreCase = true) }
+        ).joinToString(", ")
+
+        return combined.takeIf { it.isNotBlank() }
+    }
+
+    // --- Provider 2: ArcGIS World Geocoding Service (keyless interactive) ---
+
+    private fun reverseGeocodeArcGis(lat: Double, lng: Double): String? {
+        return try {
+            val url = String.format(
+                Locale.US,
+                "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode?location=%.5f,%.5f&langCode=lt&forStorage=false&f=json",
+                lng,
+                lat
+            )
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .build()
+            fastGeoClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val addr = root.optJSONObject("address") ?: return null
+                val shortLabel = addr.optString("ShortLabel").trim()
+                    .ifBlank { addr.optString("Address").trim() }
+                val city = addr.optString("City").trim()
+                    .ifBlank { addr.optString("Subregion").trim() }
+                val combined = listOfNotNull(
+                    shortLabel.takeIf { it.isNotBlank() },
+                    city.takeIf { it.isNotBlank() && !shortLabel.contains(it, ignoreCase = true) }
+                ).joinToString(", ")
+                combined.ifBlank { addr.optString("Match_addr").trim() }.takeIf { it.isNotBlank() }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "ArcGIS reverse geocode failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun searchAddressArcGis(
+        query: String,
+        biasLat: Double,
+        biasLng: Double
+    ): List<AddressSearchResult> {
+        return try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val url = String.format(
+                Locale.US,
+                "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?SingleLine=%s&sourceCountry=LTU&location=%.4f,%.4f&outFields=Match_addr,Place_addr,ShortLabel,City,StAddr,PlaceName&maxLocations=6&langCode=lt&forStorage=false&f=json",
+                encoded,
+                biasLng,
+                biasLat
+            )
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .build()
+            fastGeoClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val candidates = root.optJSONArray("candidates") ?: return emptyList()
+                val results = ArrayList<AddressSearchResult>(candidates.length())
+                val seen = HashSet<String>()
+
+                for (i in 0 until candidates.length()) {
+                    val item = candidates.optJSONObject(i) ?: continue
+                    val loc = item.optJSONObject("location") ?: continue
+                    val lng = loc.optDouble("x", Double.NaN)
+                    val lat = loc.optDouble("y", Double.NaN)
+                    if (lat.isNaN() || lng.isNaN()) continue
+                    val attrs = item.optJSONObject("attributes")
+                    val fullAddress = item.optString("address").trim()
+                    val placeName = attrs?.optString("PlaceName").orEmpty().trim()
+                    val shortLabel = attrs?.optString("ShortLabel").orEmpty().trim()
+                    val stAddr = attrs?.optString("StAddr").orEmpty().trim()
+                    val city = attrs?.optString("City").orEmpty().trim()
+
+                    val title = when {
+                        placeName.isNotBlank() -> placeName
+                        shortLabel.isNotBlank() -> shortLabel
+                        stAddr.isNotBlank() -> stAddr
+                        else -> fullAddress.substringBefore(",").trim().ifBlank { "Adresas" }
+                    }.take(60)
+
+                    val subtitleParts = buildList {
+                        if (stAddr.isNotBlank() && !stAddr.equals(title, ignoreCase = true)) add(stAddr)
+                        if (city.isNotBlank() && !city.equals(title, ignoreCase = true)) add(city)
+                    }
+                    val subtitle = subtitleParts.joinToString(", ").ifBlank {
+                        fullAddress.split(",").drop(1).take(2).joinToString(",").trim()
+                    }.take(80)
+
+                    val key = "${title.lowercase(Locale.ROOT)}|${subtitle.lowercase(Locale.ROOT)}"
+                    if (seen.add(key)) {
+                        results += AddressSearchResult(
+                            displayName = fullAddress.ifBlank { "$title, $subtitle" }.take(120),
+                            shortTitle = title,
+                            subtitle = subtitle,
+                            lat = lat,
+                            lng = lng
+                        )
+                    }
+                }
+                results
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "ArcGIS search failed: ${e.message}")
+            emptyList()
+        }
+    }
+
+    // --- Provider 3: Self-hosted / Public Nominatim ---
+
+    private fun reverseGeocodeNominatim(lat: Double, lng: Double): String? {
         for (baseUrl in SelfHostedServerConfig.getNominatimBaseUrls()) {
             try {
                 val url = String.format(
@@ -216,10 +553,11 @@ object OsrmRoutingClient {
                 )
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "TRASAMotorsportApp/1.0 (Android)")
+                    .header("User-Agent", USER_AGENT)
+                    .header("Referer", "https://trasa.app")
                     .header("Accept", "application/json")
                     .build()
-                client.newCall(req).execute().use { resp ->
+                fastGeoClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use
                     val root = JSONObject(resp.body?.string().orEmpty())
                     val addr = root.optJSONObject("address")
@@ -241,33 +579,30 @@ object OsrmRoutingClient {
                         city.takeIf { it.isNotBlank() && it != streetPart }
                     ).joinToString(", ")
 
-                    return@withContext combined.ifBlank {
+                    val result = combined.ifBlank {
                         root.optString("display_name", "").split(",").take(2).joinToString(",").trim()
-                    }.ifBlank { fallback }.take(64)
+                    }
+                    if (result.isNotBlank()) return result
                 }
             } catch (e: Exception) {
                 Log.d(TAG, "Reverse geocode mirror $baseUrl failed: ${e.message}")
             }
         }
-        fallback
+        return null
     }
 
-    /**
-     * Keyless Nominatim forward address search scoped to Lithuania for the top navigation search bar.
-     */
-    suspend fun searchAddressLithuania(query: String): List<AddressSearchResult> = withContext(Dispatchers.IO) {
-        val trimmed = query.trim()
-        if (trimmed.length < 2) return@withContext emptyList()
-        val encoded = URLEncoder.encode(trimmed, "UTF-8")
+    private fun searchAddressNominatim(query: String): List<AddressSearchResult> {
+        val encoded = URLEncoder.encode(query, "UTF-8")
         for (baseUrl in SelfHostedServerConfig.getNominatimBaseUrls()) {
             try {
                 val url = "$baseUrl/search?format=jsonv2&countrycodes=lt&limit=6&addressdetails=1&accept-language=lt&q=$encoded"
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "TRASAMotorsportApp/1.0 (Android)")
+                    .header("User-Agent", USER_AGENT)
+                    .header("Referer", "https://trasa.app")
                     .header("Accept", "application/json")
                     .build()
-                client.newCall(req).execute().use { resp ->
+                fastGeoClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use
                     val arr = JSONArray(resp.body?.string().orEmpty())
                     val results = ArrayList<AddressSearchResult>(arr.length())
@@ -313,13 +648,109 @@ object OsrmRoutingClient {
                             lng = lng
                         )
                     }
-                    return@withContext results
+                    if (results.isNotEmpty()) return results
                 }
             } catch (e: Exception) {
                 Log.d(TAG, "Address search mirror $baseUrl failed: ${e.message}")
             }
         }
-        emptyList()
+        return emptyList()
+    }
+
+    // --- Provider 4: Android System Geocoder (Google Play Services fallback) ---
+
+    private suspend fun reverseGeocodeAndroidNative(lat: Double, lng: Double): String? {
+        val ctx = appContext ?: return null
+        if (!Geocoder.isPresent()) return null
+        return withTimeoutOrNull(4000L) {
+            try {
+                val geocoder = Geocoder(ctx, Locale("lt", "LT"))
+                val addresses: List<Address> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    suspendCancellableCoroutine { cont ->
+                        geocoder.getFromLocation(lat, lng, 1, object : Geocoder.GeocodeListener {
+                            override fun onGeocode(addrs: MutableList<Address>) {
+                                if (cont.isActive) cont.resume(addrs)
+                            }
+                            override fun onError(errorMessage: String?) {
+                                if (cont.isActive) cont.resume(emptyList())
+                            }
+                        })
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    geocoder.getFromLocation(lat, lng, 1).orEmpty()
+                }
+                val first = addresses.firstOrNull() ?: return@withTimeoutOrNull null
+                formatAndroidAddress(first)
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    private suspend fun searchAddressAndroidNative(query: String): List<AddressSearchResult> {
+        val ctx = appContext ?: return emptyList()
+        if (!Geocoder.isPresent()) return emptyList()
+        return withTimeoutOrNull(4000L) {
+            try {
+                val geocoder = Geocoder(ctx, Locale("lt", "LT"))
+                val addresses: List<Address> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    suspendCancellableCoroutine { cont ->
+                        geocoder.getFromLocationName(
+                            query,
+                            6,
+                            53.8, 20.9, 56.5, 26.9,
+                            object : Geocoder.GeocodeListener {
+                                override fun onGeocode(addrs: MutableList<Address>) {
+                                    if (cont.isActive) cont.resume(addrs)
+                                }
+                                override fun onError(errorMessage: String?) {
+                                    if (cont.isActive) cont.resume(emptyList())
+                                }
+                            }
+                        )
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    geocoder.getFromLocationName(query, 6, 53.8, 20.9, 56.5, 26.9).orEmpty()
+                }
+                addresses.mapNotNull { addr ->
+                    val shortTitle = listOfNotNull(
+                        addr.thoroughfare?.takeIf { it.isNotBlank() },
+                        addr.subThoroughfare?.takeIf { it.isNotBlank() }
+                    ).joinToString(" ").ifBlank {
+                        addr.featureName?.takeIf { it.isNotBlank() } ?: addr.locality.orEmpty()
+                    }.trim()
+                    if (shortTitle.isBlank()) return@mapNotNull null
+                    val city = addr.locality?.takeIf { it.isNotBlank() } ?: addr.subAdminArea.orEmpty()
+                    val full = addr.getAddressLine(0)?.trim().orEmpty()
+                    AddressSearchResult(
+                        displayName = full.ifBlank { "$shortTitle, $city" }.take(120),
+                        shortTitle = shortTitle.take(60),
+                        subtitle = city.takeIf { !it.equals(shortTitle, ignoreCase = true) }.orEmpty().take(80),
+                        lat = addr.latitude,
+                        lng = addr.longitude
+                    )
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }.orEmpty()
+    }
+
+    private fun formatAndroidAddress(addr: Address): String? {
+        val street = listOfNotNull(
+            addr.thoroughfare?.takeIf { it.isNotBlank() },
+            addr.subThoroughfare?.takeIf { it.isNotBlank() }
+        ).joinToString(" ")
+        val city = addr.locality?.takeIf { it.isNotBlank() } ?: addr.subAdminArea.orEmpty()
+        val combined = listOfNotNull(
+            street.takeIf { it.isNotBlank() } ?: addr.featureName?.takeIf { it.isNotBlank() },
+            city.takeIf { it.isNotBlank() && !it.equals(street, ignoreCase = true) }
+        ).joinToString(", ")
+        return combined.ifBlank {
+            addr.getAddressLine(0)?.split(",")?.take(2)?.joinToString(",")?.trim().orEmpty()
+        }.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -342,7 +773,7 @@ object OsrmRoutingClient {
                 )
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "TRASAMotorsportApp/1.0 (Android)")
+                    .header("User-Agent", USER_AGENT)
                     .header("Accept", "application/json")
                     .build()
                 fastSnapClient.newCall(req).execute().use { resp ->
