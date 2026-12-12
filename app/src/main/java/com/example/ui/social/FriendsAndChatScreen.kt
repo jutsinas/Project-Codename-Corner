@@ -53,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,15 +62,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.DriverLocation
 import com.example.data.ImageCompression
 import com.example.data.PresenceStatus
+import com.example.telemetry.TrasaNotificationHelper
 import com.example.ui.map.parseHexColor
 import com.example.ui.theme.AcidLime
 import com.example.ui.theme.AsphaltBlack
@@ -78,7 +83,9 @@ import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.ChromeOutline
 import com.example.ui.theme.NitroCyan
 import com.example.ui.theme.OnAcidLime
+import com.example.ui.theme.OnSoftNotificationYellow
 import com.example.ui.theme.RadarCrimson
+import com.example.ui.theme.SoftNotificationYellow
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.TrasaViewModel
@@ -94,12 +101,19 @@ fun FriendsScreen(
     val friendships by viewModel.friendships.collectAsStateWithLifecycle()
     val discoverableUsers by viewModel.discoverableUsers.collectAsStateWithLifecycle()
     val locations by viewModel.locations.collectAsStateWithLifecycle()
+    val chatRooms by viewModel.chatRooms.collectAsStateWithLifecycle()
+    val unreadByFriendUid by TrasaNotificationHelper.unreadByFriendUid.collectAsStateWithLifecycle()
+    val totalUnreadMessages by TrasaNotificationHelper.totalUnreadMessages.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
 
     val myUid = viewModel.currentUserId
     val incomingRequests = friendships.filter { !it.accepted && it.recipientUid == myUid }
-    val acceptedFriends = friendships.filter { it.accepted }
+    val acceptedFriends = remember(friendships, unreadByFriendUid, myUid) {
+        friendships
+            .filter { it.accepted }
+            .sortedByDescending { unreadByFriendUid[it.otherUid(myUid)] ?: 0 }
+    }
     val allRelatedUids = friendships.map { it.otherUid(myUid) }.toSet() + myUid
 
     val searchResults = remember(searchQuery, discoverableUsers, allRelatedUids) {
@@ -119,7 +133,27 @@ fun FriendsScreen(
             .statusBarsPadding()
     ) {
         item {
-            Text("Draugai ir Ekipažas", style = MaterialTheme.typography.headlineLarge, color = TextPrimary)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Draugai ir Ekipažas", style = MaterialTheme.typography.headlineLarge, color = TextPrimary)
+                if (totalUnreadMessages > 0) {
+                    Surface(
+                        color = SoftNotificationYellow,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text(
+                            text = "Neperskaityta: $totalUnreadMessages",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = OnSoftNotificationYellow,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
             Text(
                 "Peržiūrėk draugų profilius, automobilius, nuotraukas ir gyvą būseną kelyje.",
                 style = MaterialTheme.typography.bodySmall,
@@ -217,6 +251,8 @@ fun FriendsScreen(
                 val friendName = friendship.otherName(myUid)
                 val loc = locations.firstOrNull { it.userId == friendUid }
                 val profile = discoverableUsers.firstOrNull { it.userId == friendUid }
+                val unreadCount = unreadByFriendUid[friendUid] ?: 0
+                val room = chatRooms.firstOrNull { friendUid in it.memberUids && myUid in it.memberUids }
 
                 FriendStatusCard(
                     friendName = profile?.displayName ?: friendName,
@@ -225,6 +261,8 @@ fun FriendsScreen(
                     location = loc,
                     fallbackCarName = profile?.activeCarName.orEmpty(),
                     fallbackPowerKw = profile?.activeCarPowerKw ?: 0,
+                    unreadCount = unreadCount,
+                    lastMessagePreview = room?.lastMessageText.orEmpty(),
                     onLocate = {
                         if (loc != null && loc.sharingActive) {
                             onShowFriendOnMap(loc.latitude, loc.longitude)
@@ -307,6 +345,8 @@ private fun FriendStatusCard(
     location: DriverLocation?,
     fallbackCarName: String,
     fallbackPowerKw: Int,
+    unreadCount: Int,
+    lastMessagePreview: String,
     onLocate: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenChat: () -> Unit
@@ -327,7 +367,11 @@ private fun FriendStatusCard(
         shape = RoundedCornerShape(20.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, ChromeOutline, RoundedCornerShape(20.dp))
+            .border(
+                width = if (unreadCount > 0) 1.5.dp else 1.dp,
+                color = if (unreadCount > 0) SoftNotificationYellow.copy(alpha = 0.75f) else ChromeOutline,
+                shape = RoundedCornerShape(20.dp)
+            )
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -340,7 +384,7 @@ private fun FriendStatusCard(
                     avatarBitmap = avatarBmp,
                     displayName = friendName,
                     sizeDp = 48,
-                    borderColor = ringColor
+                    borderColor = if (unreadCount > 0) SoftNotificationYellow else ringColor
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -349,6 +393,23 @@ private fun FriendStatusCard(
                         if (handle.isNotBlank()) {
                             Spacer(Modifier.width(6.dp))
                             Text(handle, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        }
+                        if (unreadCount > 0) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(SoftNotificationYellow)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "$unreadCount nauj.",
+                                    color = OnSoftNotificationYellow,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
                         }
                     }
                     Text(
@@ -362,6 +423,17 @@ private fun FriendStatusCard(
                             text = carTitle + if (powerKw > 0) " • $powerKw kW" else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
+                        )
+                    }
+                    if (unreadCount > 0 && lastMessagePreview.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Žinutė: $lastMessagePreview",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SoftNotificationYellow,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -390,13 +462,20 @@ private fun FriendStatusCard(
                 }
                 Button(
                     onClick = onOpenChat,
-                    colors = ButtonDefaults.buttonColors(containerColor = AcidLime, contentColor = OnAcidLime),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (unreadCount > 0) SoftNotificationYellow else AcidLime,
+                        contentColor = if (unreadCount > 0) OnSoftNotificationYellow else OnAcidLime
+                    ),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Chat", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (unreadCount > 0) "Chat ($unreadCount)" else "Chat",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -420,6 +499,16 @@ fun FriendChatScreen(
     val friendProfile = discoverableUsers.firstOrNull { it.userId == friendUid }
     val friendAvatarBmp = remember(friendProfile?.avatarBase64) {
         ImageCompression.decodeBase64ToImageBitmap(friendProfile?.avatarBase64)
+    }
+
+    DisposableEffect(friendUid) {
+        TrasaNotificationHelper.activeOpenChatFriendUid = friendUid
+        TrasaNotificationHelper.markChatRoomRead(context, viewModel.currentUserId, friendUid)
+        onDispose {
+            if (TrasaNotificationHelper.activeOpenChatFriendUid == friendUid) {
+                TrasaNotificationHelper.activeOpenChatFriendUid = null
+            }
+        }
     }
 
     var inputText by remember { mutableStateOf("") }
@@ -448,7 +537,8 @@ fun FriendChatScreen(
     }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size) {
+    LaunchedEffect(messages.size, friendUid) {
+        TrasaNotificationHelper.markChatRoomRead(context, viewModel.currentUserId, friendUid)
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
         }

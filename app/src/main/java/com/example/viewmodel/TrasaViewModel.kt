@@ -37,6 +37,8 @@ import com.example.data.SpeedSector
 import com.example.data.TrasaRepository
 import com.example.data.UpcomingRoadAlert
 import com.example.data.UserProfile
+import com.example.data.WazeAlertCategory
+import com.example.data.WazeLiveClient
 import com.example.telemetry.CarAutoCommand
 import com.example.telemetry.GpsSample
 import com.example.telemetry.NavigationStateBridge
@@ -222,12 +224,33 @@ class TrasaViewModel(
     private val _ktvisLoading = MutableStateFlow(false)
     val ktvisLoading: StateFlow<Boolean> = _ktvisLoading.asStateFlow()
 
+    // --- Live Waze User Alerts ("Waze - Policija", "Waze - Pavojus kelyje", etc.) ---
+    private val _wazeAlerts = MutableStateFlow<List<RoadAlert>>(emptyList())
+    val wazeAlerts: StateFlow<List<RoadAlert>> = _wazeAlerts.asStateFlow()
+
+    private val _enabledWazeCategories = MutableStateFlow<Set<WazeAlertCategory>>(
+        WazeAlertCategory.entries.toSet()
+    )
+    val enabledWazeCategories: StateFlow<Set<WazeAlertCategory>> = _enabledWazeCategories.asStateFlow()
+
+    private val _wazeLoading = MutableStateFlow(false)
+    val wazeLoading: StateFlow<Boolean> = _wazeLoading.asStateFlow()
+
+    val visibleWazeAlerts: StateFlow<List<RoadAlert>> = combine(
+        _wazeAlerts,
+        _enabledWazeCategories
+    ) { alerts, enabled ->
+        if (enabled.isEmpty()) emptyList() else alerts.filter { it.wazeCategory in enabled }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     val allMapAlerts: StateFlow<List<RoadAlert>> = combine(
         roadAlerts,
         ktvisAlerts,
-        _ktvisEnabled
-    ) { community, official, enabled ->
-        if (enabled) community + official else community
+        _ktvisEnabled,
+        visibleWazeAlerts
+    ) { community, official, enabled, waze ->
+        val base = if (enabled) community + official else community
+        base + waze
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val allMapSectors: StateFlow<List<SpeedSector>> = combine(
@@ -291,7 +314,7 @@ class TrasaViewModel(
     val allEismoinfoItems: StateFlow<List<EismoinfoItem>> = _eismoinfoItems.asStateFlow()
 
     private val _enabledEismoinfoCategories = MutableStateFlow<Set<EismoinfoCategory>>(
-        EismoinfoCategory.entries.toSet()
+        EismoinfoCategory.entries.filter { it != EismoinfoCategory.DRIVING_CONDITIONS }.toSet()
     )
     val enabledEismoinfoCategories: StateFlow<Set<EismoinfoCategory>> = _enabledEismoinfoCategories.asStateFlow()
 
@@ -343,6 +366,7 @@ class TrasaViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     private var lastPublishMs: Long = 0L
+    private var lastForegroundGpsMs: Long = 0L
     private var lastSpeedLimitQueryLat: Double = Double.NaN
     private var lastSpeedLimitQueryLng: Double = Double.NaN
     private var lastSpeedLimitQueryMs: Long = 0L
@@ -386,6 +410,7 @@ class TrasaViewModel(
         }
         refreshKtvisData(showToast = false)
         refreshEismoinfoData(showToast = false)
+        refreshWazeData(showToast = false)
         // Immediately load initial speed limit and POIs around default/current position
         val initTelem = _telemetry.value
         refreshAutoSpeedLimitIfNeeded(
@@ -397,11 +422,16 @@ class TrasaViewModel(
         )
         forceLoadPoisAround(initTelem.latitude, initTelem.longitude)
 
-        // Periodically refresh live eismoinfo.lt weather, road works & traffic data every 5 minutes
+        // Periodically refresh live Waze & eismoinfo.lt data
         viewModelScope.launch {
+            var tick = 0
             while (isActive) {
-                delay(5 * 60 * 1000L)
-                refreshEismoinfoData(showToast = false)
+                delay(2 * 60 * 1000L)
+                tick++
+                refreshWazeData(showToast = false)
+                if (tick % 2 == 0) {
+                    refreshEismoinfoData(showToast = false)
+                }
             }
         }
 
@@ -448,12 +478,14 @@ class TrasaViewModel(
             }
         }
 
-        // Listen for background GPS samples from TrasaLocationForegroundService when screen is off/locked
+        // Listen for background GPS samples from TrasaLocationForegroundService ONLY when foreground tracker is inactive
         viewModelScope.launch {
             NavigationStateBridge.backgroundGpsSamples.collect { sample ->
+                val now = System.currentTimeMillis()
+                val foregroundRecentlyActive = (now - lastForegroundGpsMs) < 2800L
                 val lastFix = _telemetry.value.lastFixTimestampMs
-                if (sample.timestampMs - lastFix >= 900L) {
-                    onGpsSample(sample)
+                if (!foregroundRecentlyActive && sample.timestampMs - lastFix >= 900L) {
+                    onGpsSample(sample, fromBackgroundService = true)
                 }
             }
         }
@@ -572,6 +604,47 @@ class TrasaViewModel(
         }
     }
 
+    fun toggleWazeCategory(category: WazeAlertCategory) {
+        var becameEnabled = false
+        _enabledWazeCategories.update { current ->
+            if (category in current) {
+                current - category
+            } else {
+                becameEnabled = true
+                current + category
+            }
+        }
+        if (becameEnabled && _wazeAlerts.value.isEmpty()) {
+            refreshWazeData(showToast = true)
+        }
+    }
+
+    fun refreshWazeData(showToast: Boolean = true, centerLatOverride: Double? = null, centerLngOverride: Double? = null) {
+        if (_wazeLoading.value) return
+        viewModelScope.launch {
+            _wazeLoading.value = true
+            val t = _telemetry.value
+            val cLat = centerLatOverride ?: t.latitude
+            val cLng = centerLngOverride ?: t.longitude
+            val fetched = WazeLiveClient.fetchLiveWazeAlerts(
+                centerLat = cLat,
+                centerLng = cLng,
+                forceRefresh = showToast
+            )
+            _wazeLoading.value = false
+            if (fetched.isNotEmpty()) {
+                _wazeAlerts.value = fetched
+                if (showToast) {
+                    val policeCount = fetched.count { it.wazeCategory == WazeAlertCategory.POLICE }
+                    _snackbarMessage.value =
+                        "Waze gyvai atnaujinta: ${fetched.size} praneš. (Policija: $policeCount)"
+                }
+            } else if (showToast) {
+                _snackbarMessage.value = "Šiuo metu Waze pranešimų šiame regione nerasta"
+            }
+        }
+    }
+
     fun toggleEismoinfoCategory(category: EismoinfoCategory) {
         var becameEnabled = false
         _enabledEismoinfoCategories.update { current ->
@@ -605,6 +678,12 @@ class TrasaViewModel(
             } else if (showToast && result.errorMessage != null) {
                 _snackbarMessage.value = result.errorMessage
             }
+        }
+    }
+
+    fun showNotificationBanner(message: String) {
+        if (message.isNotBlank()) {
+            _snackbarMessage.value = message
         }
     }
 
@@ -1026,9 +1105,12 @@ class TrasaViewModel(
         zoom: Float,
         force: Boolean = false
     ) {
-        if (_enabledPoiTypes.value.isEmpty() || zoom < 9.0f) return
         val centerLat = (south + north) / 2.0
         val centerLng = (west + east) / 2.0
+        if (_enabledWazeCategories.value.isNotEmpty() && zoom >= 8.5f) {
+            refreshWazeData(showToast = false, centerLatOverride = centerLat, centerLngOverride = centerLng)
+        }
+        if (_enabledPoiTypes.value.isEmpty() || zoom < 9.0f) return
         val now = System.currentTimeMillis()
         if (!force && !lastPoiCenterLat.isNaN() && !lastPoiCenterLng.isNaN()) {
             val moved = SectorSpeedEngine.haversineMeters(lastPoiCenterLat, lastPoiCenterLng, centerLat, centerLng)
@@ -1207,7 +1289,10 @@ class TrasaViewModel(
         }
     }
 
-    fun onGpsSample(sample: GpsSample) {
+    fun onGpsSample(sample: GpsSample, fromBackgroundService: Boolean = false) {
+        if (!fromBackgroundService) {
+            lastForegroundGpsMs = System.currentTimeMillis()
+        }
         val prevTelemetry = _telemetry.value
         val nowMs = sample.timestampMs
 
@@ -1362,9 +1447,10 @@ class TrasaViewModel(
             )
         }
 
-        // If this is the first real GPS fix, immediately load POIs around the real coordinates
+        // If this is the first real GPS fix, immediately load POIs and live Waze alerts around the real coordinates
         if (!prevTelemetry.hasGpsFix || _automotivePois.value.isEmpty()) {
             forceLoadPoisAround(resolvedLat, resolvedLng)
+            refreshWazeData(showToast = false, centerLatOverride = resolvedLat, centerLngOverride = resolvedLng)
         }
 
         // Query heading-aligned road speed limit from OSM / OSRM + rolling 450m cache

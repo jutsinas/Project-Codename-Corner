@@ -758,7 +758,7 @@ object EismoinfoClient {
      * Exact inverse Transverse Mercator projection from Lithuanian LKS-94 (EPSG:3346) to WGS84 (lat, lng).
      * Parameters: GRS80 (a = 6378137.0, f = 1/298.257222101), lon0 = 24°E, k0 = 0.9998, FE = 500000m, FN = 0m.
      */
-    private fun lks94ToWgs84(easting: Double, northing: Double): Pair<Double, Double>? {
+    fun lks94ToWgs84(easting: Double, northing: Double): Pair<Double, Double>? {
         val a = 6378137.0
         val f = 1.0 / 298.257222101
         val k0 = 0.9998

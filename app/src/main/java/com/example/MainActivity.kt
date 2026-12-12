@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Garage
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -39,11 +41,15 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -54,11 +60,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
@@ -73,6 +82,7 @@ import com.example.data.DriveMode
 import com.example.data.GarageCar
 import com.example.data.TrasaRepository
 import com.example.telemetry.LocationTracker
+import com.example.telemetry.TrasaNotificationHelper
 import com.example.ui.admin.AdminPanelScreen
 import com.example.ui.auth.AuthScreen
 import com.example.ui.garage.CarDetailScreen
@@ -89,9 +99,12 @@ import com.example.ui.social.FriendsScreen
 import com.example.ui.social.PostsFeedScreen
 import com.example.ui.theme.AcidLime
 import com.example.ui.theme.AsphaltBlack
+import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.ChromeOutline
 import com.example.ui.theme.OnAcidLime
+import com.example.ui.theme.OnSoftNotificationYellow
+import com.example.ui.theme.SoftNotificationYellow
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TrasaTheme
 import com.example.viewmodel.TrasaViewModel
@@ -124,6 +137,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         com.example.data.SelfHostedServerConfig.init(this)
         com.example.data.OsrmRoutingClient.init(this)
+        com.example.data.WazeLiveClient.init(this)
+        TrasaNotificationHelper.ensureChannels(this)
+        Firebase.auth.currentUser?.uid?.let { uid ->
+            TrasaNotificationHelper.ensureBackgroundWatchers(applicationContext, uid)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -133,6 +151,16 @@ class MainActivity : ComponentActivity() {
                 TrasaRootApp()
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        TrasaNotificationHelper.isAppInForeground = true
+    }
+
+    override fun onStop() {
+        TrasaNotificationHelper.isAppInForeground = false
+        super.onStop()
     }
 }
 
@@ -187,6 +215,92 @@ private fun AuthenticatedTrasaShell(
     val streamError by viewModel.streamError.collectAsStateWithLifecycle()
     val driveMode by viewModel.driveMode.collectAsStateWithLifecycle()
 
+    val chatRooms by viewModel.chatRooms.collectAsStateWithLifecycle()
+    val friendships by viewModel.friendships.collectAsStateWithLifecycle()
+    val meets by viewModel.meets.collectAsStateWithLifecycle()
+    val discoverableUsers by viewModel.discoverableUsers.collectAsStateWithLifecycle()
+    val totalUnreadMessages by TrasaNotificationHelper.totalUnreadMessages.collectAsStateWithLifecycle()
+
+    val usersByUid = remember(discoverableUsers) {
+        discoverableUsers.associateBy { it.userId.ifBlank { it.id } }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* system handles grant state */ }
+
+    DisposableEffect(currentUserId) {
+        TrasaNotificationHelper.inAppBannerCallback = { bannerText ->
+            viewModel.showNotificationBanner(bannerText)
+        }
+        TrasaNotificationHelper.ensureBackgroundWatchers(context.applicationContext, currentUserId)
+        onDispose {
+            TrasaNotificationHelper.inAppBannerCallback = null
+        }
+    }
+
+    LaunchedEffect(activeSubScreen, currentUserId) {
+        val openFriendUid = (activeSubScreen as? TrasaSubScreen.FriendChat)?.friendUid
+        TrasaNotificationHelper.activeOpenChatFriendUid = openFriendUid
+        if (!openFriendUid.isNullOrBlank()) {
+            TrasaNotificationHelper.markChatRoomRead(context, currentUserId, openFriendUid)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        TrasaNotificationHelper.ensureChannels(context)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // 1. Notifications & unread tracking for chat messages
+    LaunchedEffect(chatRooms, currentUserId, usersByUid, friendships) {
+        TrasaNotificationHelper.onChatRoomsUpdated(
+            context = context,
+            currentUserId = currentUserId,
+            rooms = chatRooms,
+            usersByUid = usersByUid,
+            friendships = friendships,
+            onInAppNotify = { bannerText ->
+                viewModel.showNotificationBanner(bannerText)
+            }
+        )
+    }
+
+    // 2. Notifications for incoming friend requests
+    LaunchedEffect(friendships, currentUserId, usersByUid) {
+        TrasaNotificationHelper.onFriendshipsUpdated(
+            context = context,
+            currentUserId = currentUserId,
+            friendships = friendships,
+            usersByUid = usersByUid,
+            onInAppNotify = { bannerText ->
+                viewModel.showNotificationBanner(bannerText)
+            }
+        )
+    }
+
+    // 3. Notifications for Spot/Meet organizer when someone joins or arrives
+    LaunchedEffect(meets, currentUserId, usersByUid, friendships) {
+        TrasaNotificationHelper.onMeetsUpdated(
+            context = context,
+            currentUserId = currentUserId,
+            meets = meets,
+            usersByUid = usersByUid,
+            friendships = friendships,
+            onInAppNotify = { bannerText ->
+                viewModel.showNotificationBanner(bannerText)
+            }
+        )
+    }
+
     LaunchedEffect(snackbarMessage) {
         val msg = snackbarMessage
         if (!msg.isNullOrBlank()) {
@@ -221,12 +335,12 @@ private fun AuthenticatedTrasaShell(
 
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
 
-    LaunchedEffect(hasLocationPermission, telemetry.sharingActive, context) {
-        if (hasLocationPermission && telemetry.sharingActive) {
-            com.example.telemetry.TrasaLocationForegroundService.startIfPermitted(context)
-        } else {
-            com.example.telemetry.TrasaLocationForegroundService.stop(context)
-        }
+    // Always keep foreground service active so notifications arrive even when app is closed / in background
+    LaunchedEffect(hasLocationPermission, telemetry.sharingActive, currentUserId, context) {
+        com.example.telemetry.TrasaLocationForegroundService.startServiceAlways(
+            context = context,
+            sharingActive = hasLocationPermission && telemetry.sharingActive
+        )
     }
 
     val tracker = remember(context) { LocationTracker(context) }
@@ -361,7 +475,20 @@ private fun AuthenticatedTrasaShell(
         Scaffold(
             containerColor = AsphaltBlack,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(hostState = snackbarHostState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = CarbonElevated,
+                        contentColor = SoftNotificationYellow,
+                        actionColor = SoftNotificationYellow,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .border(1.dp, SoftNotificationYellow.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    )
+                }
+            },
             bottomBar = {
                 if (!useNavRail && !isDrivingFullscreen) {
                     NavigationBar(
@@ -371,14 +498,38 @@ private fun AuthenticatedTrasaShell(
                     ) {
                         TrasaTab.entries.forEach { tab ->
                             val selected = selectedTab == tab
+                            val showFriendsBadge = tab == TrasaTab.FRIENDS && totalUnreadMessages > 0
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { selectedTab = tab },
-                                icon = { Icon(tab.icon, contentDescription = tab.labelLt) },
+                                icon = {
+                                    if (showFriendsBadge) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge(
+                                                    containerColor = SoftNotificationYellow,
+                                                    contentColor = OnSoftNotificationYellow,
+                                                    modifier = Modifier.testTag("friends_unread_badge")
+                                                ) {
+                                                    Text(
+                                                        text = if (totalUnreadMessages > 99) "99+" else totalUnreadMessages.toString(),
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 10.sp
+                                                    )
+                                                }
+                                            }
+                                        ) {
+                                            Icon(tab.icon, contentDescription = tab.labelLt)
+                                        }
+                                    } else {
+                                        Icon(tab.icon, contentDescription = tab.labelLt)
+                                    }
+                                },
                                 label = {
                                     Text(
-                                        text = tab.labelLt,
+                                        text = if (showFriendsBadge) "${tab.labelLt} ($totalUnreadMessages)" else tab.labelLt,
                                         style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (showFriendsBadge) FontWeight.Bold else FontWeight.Normal,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -387,8 +538,8 @@ private fun AuthenticatedTrasaShell(
                                     selectedIconColor = OnAcidLime,
                                     selectedTextColor = AcidLime,
                                     indicatorColor = AcidLime,
-                                    unselectedIconColor = TextSecondary,
-                                    unselectedTextColor = TextSecondary
+                                    unselectedIconColor = if (showFriendsBadge) SoftNotificationYellow else TextSecondary,
+                                    unselectedTextColor = if (showFriendsBadge) SoftNotificationYellow else TextSecondary
                                 ),
                                 modifier = Modifier.testTag(tab.testTag)
                             )
@@ -423,14 +574,38 @@ private fun AuthenticatedTrasaShell(
                                 .padding(vertical = 8.dp)
                         ) {
                             TrasaTab.entries.forEach { tab ->
+                                val showFriendsBadge = tab == TrasaTab.FRIENDS && totalUnreadMessages > 0
                                 NavigationRailItem(
                                     selected = selectedTab == tab,
                                     onClick = { selectedTab = tab },
-                                    icon = { Icon(tab.icon, contentDescription = tab.labelLt) },
+                                    icon = {
+                                        if (showFriendsBadge) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(
+                                                        containerColor = SoftNotificationYellow,
+                                                        contentColor = OnSoftNotificationYellow,
+                                                        modifier = Modifier.testTag("friends_unread_badge")
+                                                    ) {
+                                                        Text(
+                                                            text = if (totalUnreadMessages > 99) "99+" else totalUnreadMessages.toString(),
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            fontSize = 10.sp
+                                                        )
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(tab.icon, contentDescription = tab.labelLt)
+                                            }
+                                        } else {
+                                            Icon(tab.icon, contentDescription = tab.labelLt)
+                                        }
+                                    },
                                     label = {
                                         Text(
-                                            text = tab.labelLt,
+                                            text = if (showFriendsBadge) "${tab.labelLt} ($totalUnreadMessages)" else tab.labelLt,
                                             style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (showFriendsBadge) FontWeight.Bold else FontWeight.Normal,
                                             maxLines = 1
                                         )
                                     },
@@ -438,8 +613,8 @@ private fun AuthenticatedTrasaShell(
                                         selectedIconColor = OnAcidLime,
                                         selectedTextColor = AcidLime,
                                         indicatorColor = AcidLime,
-                                        unselectedIconColor = TextSecondary,
-                                        unselectedTextColor = TextSecondary
+                                        unselectedIconColor = if (showFriendsBadge) SoftNotificationYellow else TextSecondary,
+                                        unselectedTextColor = if (showFriendsBadge) SoftNotificationYellow else TextSecondary
                                     ),
                                     modifier = Modifier.testTag(tab.testTag)
                                 )

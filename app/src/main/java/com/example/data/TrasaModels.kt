@@ -28,6 +28,14 @@ enum class EismoinfoCategory(val labelLt: String, val shortLabelLt: String) {
     TRAFFIC_INTENSITY("Eismo intensyvumas", "Srautas")
 }
 
+enum class WazeAlertCategory(val labelLt: String, val shortLabelLt: String) {
+    POLICE("Waze - Policija", "Waze Policija"),
+    HAZARD("Waze - Pavojus kelyje", "Waze Pavojus"),
+    ACCIDENT("Waze - Avarija", "Waze Avarija"),
+    JAM("Waze - Spūstis", "Waze Spūstis"),
+    ROAD_WORKS("Waze - Kelių darbai", "Waze Darbai")
+}
+
 enum class DriveMode {
     IDLE,
     FREE_DRIVE,
@@ -201,10 +209,12 @@ data class RoadAlert(
     val votedUids: List<String> = emptyList(),
     val active: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val wazeCategory: WazeAlertCategory? = null
 ) {
     fun typeEnum(): AlertType = AlertType.fromRaw(type)
     val isOfficialKtvis: Boolean get() = reporterUid == KtvisRadarClient.KTVIS_OFFICIAL_UID || id.startsWith("ktvis_")
+    val isWazeLive: Boolean get() = wazeCategory != null || reporterUid == WazeLiveClient.WAZE_REPORTER_UID || id.startsWith("waze_")
 }
 
 @Keep

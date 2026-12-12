@@ -26,6 +26,10 @@ val PoliceBlueFlash = Color(0xFF1A7BFF)
 val AmberFlash = Color(0xFFFFB020)
 val AmberFlashContainer = Color(0xFF382709)
 
+val SoftNotificationYellow = Color(0xFFE6C85C)
+val SoftNotificationYellowContainer = Color(0xFF332B10)
+val OnSoftNotificationYellow = Color(0xFF171304)
+
 val SectorSafeGreen = Color(0xFF22E58A)
 val SectorSafeContainer = Color(0xFF0D2E20)
 

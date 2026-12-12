@@ -176,6 +176,14 @@ fun MapRadarScreen(
     val enabledEismoinfoCategories by viewModel.enabledEismoinfoCategories.collectAsStateWithLifecycle()
     val eismoinfoLoading by viewModel.eismoinfoLoading.collectAsStateWithLifecycle()
 
+    val wazeAlerts by viewModel.wazeAlerts.collectAsStateWithLifecycle()
+    val enabledWazeCategories by viewModel.enabledWazeCategories.collectAsStateWithLifecycle()
+    val wazeLoading by viewModel.wazeLoading.collectAsStateWithLifecycle()
+
+    val wazeCounts = remember(wazeAlerts) {
+        wazeAlerts.mapNotNull { it.wazeCategory }.groupingBy { it }.eachCount()
+    }
+
     val eismoinfoCounts = remember(allEismoinfoItems) {
         allEismoinfoItems.groupingBy { it.category }.eachCount()
     }
@@ -518,6 +526,7 @@ fun MapRadarScreen(
 
                 // Compact Single-Button "Filtrai" + GPS / Spot + Gyvai Row
                 val activeFiltersCount = (if (ktvisEnabled) 1 else 0) +
+                    enabledWazeCategories.size +
                     enabledEismoinfoCategories.size +
                     enabledPoiTypes.size +
                     (if (showMeets) 1 else 0)
@@ -532,7 +541,7 @@ fun MapRadarScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         TopTogglePill(
-                            label = if (poisLoading || ktvisLoading || eismoinfoLoading) "Filtrai..." else "Filtrai ($activeFiltersCount)",
+                            label = if (poisLoading || ktvisLoading || eismoinfoLoading || wazeLoading) "Filtrai..." else "Filtrai ($activeFiltersCount)",
                             icon = Icons.Filled.Tune,
                             active = activeFiltersCount > 0,
                             activeColor = AcidLime,
@@ -947,7 +956,7 @@ fun MapRadarScreen(
         }
     }
 
-    // --- Unified Map Filters Sheet (KTVIS, eismoinfo.lt, Plovyklos, Degalinės, Aikštelės, Meets) ---
+    // --- Unified Map Filters Sheet (KTVIS, Waze, eismoinfo.lt, Plovyklos, Degalinės, Aikštelės, Meets) ---
     if (showFiltersSheet) {
         ModalBottomSheet(
             onDismissRequest = { showFiltersSheet = false },
@@ -956,6 +965,9 @@ fun MapRadarScreen(
             MapFiltersSheetContent(
                 ktvisEnabled = ktvisEnabled,
                 ktvisLoading = ktvisLoading,
+                enabledWazeCategories = enabledWazeCategories,
+                wazeCounts = wazeCounts,
+                wazeLoading = wazeLoading,
                 enabledEismoinfoCategories = enabledEismoinfoCategories,
                 eismoinfoCounts = eismoinfoCounts,
                 eismoinfoLoading = eismoinfoLoading,
@@ -964,6 +976,8 @@ fun MapRadarScreen(
                 showMeets = showMeets,
                 meetsCount = meets.size,
                 onToggleKtvis = { viewModel.toggleKtvisLayer() },
+                onToggleWazeCategory = { cat -> viewModel.toggleWazeCategory(cat) },
+                onRefreshWaze = { viewModel.refreshWazeData(showToast = true, centerLatOverride = cameraLat, centerLngOverride = cameraLng) },
                 onToggleEismoinfoCategory = { cat -> viewModel.toggleEismoinfoCategory(cat) },
                 onRefreshEismoinfo = { viewModel.refreshEismoinfoData(showToast = true) },
                 onTogglePoiType = { type -> viewModel.togglePoiTypes(setOf(type)) },
@@ -995,7 +1009,7 @@ fun MapRadarScreen(
                 )
                 Spacer(Modifier.height(14.dp))
 
-                val types = AlertType.entries
+                val types = AlertType.entries.filter { it != AlertType.TRAFFIC_LIGHT }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     types.chunked(2).forEach { rowItems ->
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1132,13 +1146,14 @@ fun MapRadarScreen(
             onDismissRequest = { selectedAlert = null },
             containerColor = CarbonSurface
         ) {
-            val accent = alertAccentColor(alert.typeEnum())
+            val accent = alertItemAccentColor(alert)
+            val titleLabel = alert.wazeCategory?.labelLt ?: alert.typeEnum().labelLt
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(alertIcon(alert.typeEnum()), contentDescription = null, tint = accent, modifier = Modifier.size(28.dp))
+                    Icon(alertItemIcon(alert), contentDescription = null, tint = accent, modifier = Modifier.size(28.dp))
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text(alert.typeEnum().labelLt, style = MaterialTheme.typography.headlineMedium, color = accent)
+                        Text(titleLabel, style = MaterialTheme.typography.headlineMedium, color = accent)
                         Text(
                             "Pranešė: ${alert.reporterName}" + if (alert.reporterCar.isNotBlank()) " • ${alert.reporterCar}" else "",
                             style = MaterialTheme.typography.bodySmall,
@@ -1163,6 +1178,21 @@ fun MapRadarScreen(
                             text = "Oficialus Via Lietuva / KTVIS stacionarus matuoklis (duomenys iš gis.ktvis.lt).",
                             style = MaterialTheme.typography.bodySmall,
                             color = AmberFlash,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                } else if (alert.isWazeLive) {
+                    Surface(
+                        color = accent.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                    ) {
+                        Text(
+                            text = "Gyvas Waze vartotojų pranešimas • Patvirtinimų skaičius: ${alert.confirmCount}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = accent,
                             modifier = Modifier.padding(12.dp)
                         )
                     }
@@ -1279,38 +1309,12 @@ fun MapRadarScreen(
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "Važiuojant realiai tinkama kryptimi, matavimas įsijungia automatiškai prie sektoriaus pradžios.",
+                    "Važiuojant realiai tinkama kryptimi, vidutinio greičio matavimas įsijungia automatiškai prie sektoriaus pradžios.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
-                Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = {
-                            viewModel.startSectorTracking(sector, simulationMode = false)
-                            selectedSector = null
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = AcidLime, contentColor = OnAcidLime),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Pradėti (GPS)", fontWeight = FontWeight.Bold)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.startSectorTracking(sector, simulationMode = true)
-                            selectedSector = null
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("test_sector_simulation_button")
-                    ) {
-                        Text("Išbandyti sektorių")
-                    }
-                }
                 if (canManageCustomSector) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = {
@@ -1746,40 +1750,7 @@ private fun SpeedometerWithLimitBadge(
         else -> AcidLime
     }
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier
-    ) {
-        // Always-visible Lithuanian / EU circular road speed limit sign
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(if (isExceeding) 52.dp else 46.dp)
-                .clip(CircleShape)
-                .background(if (isExceeding) RadarCrimson.copy(alpha = 0.25f) else Color.Transparent)
-                .padding(if (isExceeding) 3.dp else 0.dp)
-                .testTag("speed_limit_popout_badge")
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
-                    .background(Color.White)
-                    .border(4.dp, RadarCrimson, CircleShape)
-            ) {
-                Text(
-                    text = "$speedLimitKmh",
-                    fontFamily = JetBrainsMonoFamily,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = if (speedLimitKmh >= 100) 13.sp else 15.sp,
-                    color = AsphaltBlack,
-                    maxLines = 1
-                )
-            }
-        }
-
+    Box(modifier = modifier) {
         Surface(
             color = CarbonSurface.copy(alpha = 0.94f),
             shape = RoundedCornerShape(20.dp),
@@ -1789,7 +1760,7 @@ private fun SpeedometerWithLimitBadge(
         ) {
             Column(
                 horizontalAlignment = Alignment.Start,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                modifier = Modifier.padding(start = 14.dp, end = 22.dp, top = 10.dp, bottom = 9.dp)
             ) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
@@ -1822,6 +1793,37 @@ private fun SpeedometerWithLimitBadge(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+        }
+
+        // Max speed limit indicator restored to the top-right corner of the speedometer card
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = 12.dp, y = (-14).dp)
+                .size(if (isExceeding) 44.dp else 38.dp)
+                .clip(CircleShape)
+                .background(if (isExceeding) RadarCrimson.copy(alpha = 0.25f) else Color.Transparent)
+                .padding(if (isExceeding) 2.5.dp else 0.dp)
+                .testTag("speed_limit_popout_badge")
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(3.5.dp, RadarCrimson, CircleShape)
+            ) {
+                Text(
+                    text = "$speedLimitKmh",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = if (speedLimitKmh >= 100) 11.5.sp else 13.5.sp,
+                    color = AsphaltBlack,
+                    maxLines = 1
+                )
             }
         }
     }

@@ -18,11 +18,15 @@ import kotlin.math.roundToInt
 /**
  * Keyless OpenStreetMap / Overpass + OSRM fallback client providing:
  * 1. High-accuracy heading-aware road speed limits (explicit maxspeed, directional maxspeed:forward/backward,
- *    oneway carriageways, Lithuanian seasonal motorway/trunk rules, and urban vs rural classification).
- * 2. Automotive POIs: self-service & automatic car washes, fuel stations, parking & rest areas.
+ *    oneway carriageways, Lithuanian seasonal motorway/trunk rules, and settlement/urban vs rural classification).
+ * 2. Multi-point road-ref-aware speed limit resolution for KTVIS average speed sectors.
+ * 3. Automotive POIs: self-service & automatic car washes, fuel stations, parking & rest areas.
  */
 object OsmRoadDataClient {
     private const val TAG = "OsmRoadDataClient"
+
+    private const val DRIVABLE_HIGHWAY_REGEX =
+        "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street)$"
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -38,7 +42,57 @@ object OsmRoadDataClient {
         "secondary", "secondary_link",
         "tertiary", "tertiary_link",
         "unclassified", "residential",
-        "living_street", "road", "service"
+        "living_street"
+    )
+
+    private data class CityZone(
+        val name: String,
+        val lat: Double,
+        val lng: Double,
+        val radiusMeters: Double
+    )
+
+    // Built-up urban settlement cores across Lithuania where untagged streets have a 50 km/h legal limit
+    private val lithuaniaUrbanCores = listOf(
+        CityZone("Vilnius", 54.6872, 25.2797, 7800.0),
+        CityZone("Kaunas", 54.8985, 23.9036, 6800.0),
+        CityZone("Klaipėda", 55.7033, 21.1443, 5800.0),
+        CityZone("Šiauliai", 55.9349, 23.3137, 4600.0),
+        CityZone("Panevėžys", 55.7348, 24.3575, 4300.0),
+        CityZone("Alytus", 54.3963, 24.0459, 3400.0),
+        CityZone("Marijampolė", 54.5599, 23.3541, 3100.0),
+        CityZone("Mažeikiai", 56.3094, 22.3414, 2900.0),
+        CityZone("Jonava", 55.0722, 24.2794, 2600.0),
+        CityZone("Utena", 55.4976, 25.5992, 2600.0),
+        CityZone("Kėdainiai", 55.2883, 23.9744, 2600.0),
+        CityZone("Telšiai", 55.9814, 22.2472, 2400.0),
+        CityZone("Tauragė", 55.2522, 22.2897, 2400.0),
+        CityZone("Ukmergė", 55.2494, 24.7561, 2400.0),
+        CityZone("Visaginas", 55.5989, 26.4308, 2100.0),
+        CityZone("Plungė", 55.9114, 21.8442, 2200.0),
+        CityZone("Kretinga", 55.8897, 21.2444, 2200.0),
+        CityZone("Palanga", 55.9175, 21.0686, 2600.0),
+        CityZone("Šilutė", 55.3489, 21.4786, 2100.0),
+        CityZone("Radviliškis", 55.8106, 23.5361, 2100.0),
+        CityZone("Gargždai", 55.7128, 21.3944, 2000.0),
+        CityZone("Druskininkai", 54.0153, 23.9725, 2500.0),
+        CityZone("Rokiškis", 55.9586, 25.5861, 2000.0),
+        CityZone("Biržai", 56.2008, 24.7542, 2000.0),
+        CityZone("Elektrėnai", 54.7858, 24.6631, 1900.0),
+        CityZone("Jurbarkas", 55.0778, 22.7661, 1900.0),
+        CityZone("Vilkaviškis", 54.6517, 23.0322, 1800.0),
+        CityZone("Raseiniai", 55.3814, 23.1169, 1800.0),
+        CityZone("Anykščiai", 55.5256, 25.1025, 1800.0),
+        CityZone("Prienai", 54.6361, 23.9469, 1700.0),
+        CityZone("Joniškis", 56.2394, 23.6153, 1700.0),
+        CityZone("Varėna", 54.2133, 24.5736, 1700.0),
+        CityZone("Kaišiadorys", 54.8639, 24.4553, 1700.0),
+        CityZone("Trakai", 54.6378, 24.9344, 1700.0),
+        CityZone("Molėtai", 55.2289, 25.4167, 1600.0),
+        CityZone("Širvintos", 55.0439, 24.9544, 1500.0),
+        CityZone("Zarasai", 55.7317, 26.2456, 1600.0),
+        CityZone("Kupiškis", 55.8392, 24.9767, 1600.0),
+        CityZone("Pasvalys", 56.0603, 24.3986, 1600.0)
     )
 
     private data class CachedRoadSegment(
@@ -60,6 +114,12 @@ object OsmRoadDataClient {
     @Volatile
     private var cachedRoadSegments: List<CachedRoadSegment> = emptyList()
 
+    @Volatile
+    private var lastMatchedWayId: Long = 0L
+
+    @Volatile
+    private var lastMatchedRoadName: String = ""
+
     data class CachedRoadSnapResult(
         val lat: Double,
         val lng: Double,
@@ -67,14 +127,22 @@ object OsmRoadDataClient {
         val isBidirectional: Boolean = true
     )
 
-    private fun isLithuaniaWinterSeason(): Boolean {
+    fun isLithuaniaWinterSeason(): Boolean {
         val month = Calendar.getInstance().get(Calendar.MONTH)
-        // Nov (10), Dec (11), Jan (0), Feb (1), Mar (2)
         return month == Calendar.NOVEMBER ||
             month == Calendar.DECEMBER ||
             month == Calendar.JANUARY ||
             month == Calendar.FEBRUARY ||
             month == Calendar.MARCH
+    }
+
+    private fun isInsideLithuanianCityCore(lat: Double, lng: Double): Boolean {
+        for (city in lithuaniaUrbanCores) {
+            if (abs(lat - city.lat) > 0.085 || abs(lng - city.lng) > 0.14) continue
+            val dist = SectorSpeedEngine.haversineMeters(lat, lng, city.lat, city.lng)
+            if (dist <= city.radiusMeters) return true
+        }
+        return false
     }
 
     /**
@@ -91,7 +159,7 @@ object OsmRoadDataClient {
         val segments = cachedRoadSegments
         if (segments.isEmpty()) return null to null
 
-        val useHeading = !headingDeg.isNaN() && speedKmh >= 7
+        val useHeading = !headingDeg.isNaN() && speedKmh >= 6
         var bestSnap: CachedRoadSnapResult? = null
         var bestSnapScore = Double.MAX_VALUE
         var bestSnapDist = Double.MAX_VALUE
@@ -99,13 +167,16 @@ object OsmRoadDataClient {
         var bestSpeedInfo: RoadSpeedInfo? = null
         var bestSpeedScore = Double.MAX_VALUE
 
+        val prevWayId = lastMatchedWayId
+        val prevRoadName = lastMatchedRoadName
+
         for (seg in segments) {
             if (seg.points.size < 2) continue
             val snap = RoadSnapper.snapToPolyline(
                 lat = lat,
                 lng = lng,
                 polyline = seg.points,
-                maxSnapMeters = 62.0
+                maxSnapMeters = 52.0
             ) ?: continue
 
             val forwardBearing = RoadSnapper.normalizeDeg(snap.segmentBearingDeg)
@@ -122,29 +193,35 @@ object OsmRoadDataClient {
                 val alignedDiff = minOf(forwardDiff, reverseDiff)
 
                 headingPenalty = when {
-                    alignedDiff <= 25.0 -> 0.0
-                    alignedDiff <= 45.0 -> (alignedDiff - 25.0) * 0.75
-                    else -> 22.0 + (alignedDiff - 45.0) * 2.5
+                    alignedDiff <= 22.0 -> 0.0
+                    alignedDiff <= 40.0 -> (alignedDiff - 22.0) * 0.95
+                    else -> 28.0 + (alignedDiff - 40.0) * 2.85
                 }
 
                 // Strongly penalize driving opposite to a one-way carriageway (divided highways / bypasses)
-                if (seg.onewayMode == 1 && forwardDiff > 105.0) {
-                    wrongWayPenalty = 95.0
-                } else if (seg.onewayMode == -1 && reverseDiff > 105.0) {
-                    wrongWayPenalty = 95.0
+                if (seg.onewayMode == 1 && forwardDiff > 98.0) {
+                    wrongWayPenalty = 110.0
+                } else if (seg.onewayMode == -1 && reverseDiff > 98.0) {
+                    wrongWayPenalty = 110.0
                 }
             }
 
-            // Road class penalties: prevent parallel service lanes or residential side streets from stealing highway speed
+            // Road class penalties: prevent parallel living streets or residential alleys from stealing main road speed
             val classPenalty = when {
-                seg.highway == "service" -> if (speedKmh >= 40) 115.0 else 70.0
-                seg.highway == "living_street" && speedKmh >= 45 -> 75.0
-                seg.highway == "residential" && speedKmh >= 75 -> 48.0
-                seg.highway.endsWith("_link") && speedKmh >= 75 && headingPenalty > 15.0 -> 35.0
+                seg.highway == "living_street" -> if (speedKmh >= 32) 85.0 else 18.0
+                seg.highway == "residential" && speedKmh >= 68 -> 48.0
+                seg.highway.endsWith("_link") && speedKmh >= 65 && headingPenalty > 12.0 -> 38.0
                 else -> 0.0
             }
 
-            val snapScore = snap.distanceMeters + headingPenalty * 0.65 + wrongWayPenalty + classPenalty * 0.4
+            // Continuity bonus prevents brief cross-street flicker when driving straight through an intersection
+            val continuityBonus = when {
+                prevWayId != 0L && seg.wayId == prevWayId -> -4.5
+                prevRoadName.isNotBlank() && seg.roadName == prevRoadName -> -3.5
+                else -> 0.0
+            }
+
+            val snapScore = snap.distanceMeters + headingPenalty * 0.70 + wrongWayPenalty + classPenalty * 0.4 + continuityBonus
             if (snap.distanceMeters <= maxSnapMeters && snapScore < bestSnapScore) {
                 bestSnapScore = snapScore
                 bestSnapDist = snap.distanceMeters
@@ -167,10 +244,10 @@ object OsmRoadDataClient {
                 seg.baseLimitKmh
             }
 
-            val explicitBonus = if (!seg.isEstimated) 0.0 else 16.0
-            val speedScore = snap.distanceMeters + headingPenalty + wrongWayPenalty + classPenalty + explicitBonus
+            val explicitBonus = if (!seg.isEstimated) 0.0 else 12.0
+            val speedScore = snap.distanceMeters + headingPenalty + wrongWayPenalty + classPenalty + explicitBonus + continuityBonus
 
-            if (snap.distanceMeters <= 48.0 && speedScore < bestSpeedScore) {
+            if (snap.distanceMeters <= 42.0 && speedScore < bestSpeedScore) {
                 bestSpeedScore = speedScore
                 bestSpeedInfo = RoadSpeedInfo(
                     limitKmh = directionalLimit,
@@ -182,12 +259,17 @@ object OsmRoadDataClient {
             }
         }
 
+        if (bestSpeedInfo != null) {
+            lastMatchedWayId = bestSpeedInfo.wayId
+            lastMatchedRoadName = bestSpeedInfo.roadName
+        }
+
         val finalSnap = if (bestSnapDist <= maxSnapMeters) bestSnap else null
         return finalSnap to bestSpeedInfo
     }
 
     /**
-     * Fetches road geometry & maxspeed tags within 450m around [lat], [lng] from Overpass,
+     * Fetches drivable street geometry & maxspeed tags within 400m around [lat], [lng] from Overpass,
      * merges into the rolling spatial cache, and returns the heading-aligned speed limit.
      * Falls back to OSRM segment speed if Overpass mirrors are temporarily unavailable.
      */
@@ -199,9 +281,10 @@ object OsmRoadDataClient {
     ): RoadSpeedInfo? = withContext(Dispatchers.IO) {
         val query = String.format(
             Locale.US,
-            "[out:json][timeout:7];way(around:450,%.5f,%.5f)[highway];out tags geom 85;",
+            "[out:json][timeout:7];way(around:400,%.5f,%.5f)[\"highway\"~\"%s\"];out tags geom 140;",
             lat,
-            lng
+            lng,
+            DRIVABLE_HIGHWAY_REGEX
         )
         val json = executeOverpass(query)
         val elements = json?.optJSONArray("elements")
@@ -210,6 +293,21 @@ object OsmRoadDataClient {
             val isWinter = isLithuaniaWinterSeason()
             val newlyParsed = ArrayList<CachedRoadSegment>(elements.length())
 
+            // Pre-scan batch to detect whether this 400m neighborhood is an urban settlement (gyvenvietė)
+            var urbanWaySignals = 0
+            for (i in 0 until elements.length()) {
+                val tags = elements.optJSONObject(i)?.optJSONObject("tags") ?: continue
+                val hw = tags.optString("highway", "").lowercase(Locale.ROOT)
+                val maxSpd = tags.optString("maxspeed", "").trim()
+                if (hw == "residential" || hw == "living_street" ||
+                    maxSpd == "50" || maxSpd == "30" || maxSpd == "40" ||
+                    isLikelyUrbanLithuaniaStreet(tags)
+                ) {
+                    urbanWaySignals++
+                }
+            }
+            val batchIsUrbanSettlement = urbanWaySignals >= 2 || isInsideLithuanianCityCore(lat, lng)
+
             for (i in 0 until elements.length()) {
                 val el = elements.optJSONObject(i) ?: continue
                 val tags = el.optJSONObject("tags") ?: continue
@@ -217,7 +315,12 @@ object OsmRoadDataClient {
                 if (highway !in drivableHighways) continue
 
                 val wayId = el.optLong("id", i.toLong())
-                val resolved = resolveOsmTagsSpeedLimits(tags, highway, isWinter) ?: continue
+                val resolved = resolveOsmTagsSpeedLimits(
+                    tags = tags,
+                    highway = highway,
+                    isWinter = isWinter,
+                    batchIsUrbanSettlement = batchIsUrbanSettlement
+                ) ?: continue
 
                 val roadName = listOfNotNull(
                     tags.optString("ref").takeIf { it.isNotBlank() },
@@ -267,7 +370,7 @@ object OsmRoadDataClient {
                     for (seg in newlyParsed) {
                         rollingRoadCache[seg.wayId] = seg
                     }
-                    // Prune ways far from current car (> ~2.4 km) and cap total size at 240
+                    // Prune ways far from current car (> ~2.4 km) and cap total size at 260
                     val iter = rollingRoadCache.entries.iterator()
                     while (iter.hasNext()) {
                         val entry = iter.next()
@@ -278,7 +381,7 @@ object OsmRoadDataClient {
                             iter.remove()
                         }
                     }
-                    while (rollingRoadCache.size > 240) {
+                    while (rollingRoadCache.size > 260) {
                         val oldestKey = rollingRoadCache.entries.firstOrNull()?.key ?: break
                         rollingRoadCache.remove(oldestKey)
                     }
@@ -314,7 +417,8 @@ object OsmRoadDataClient {
     private fun resolveOsmTagsSpeedLimits(
         tags: JSONObject,
         highway: String,
-        isWinter: Boolean
+        isWinter: Boolean,
+        batchIsUrbanSettlement: Boolean = false
     ): ResolvedTagLimits? {
         // 1. Check conditional seasonal tags first (e.g., "110 @ (Nov-Mar)" on Lithuanian A1/A2/A5)
         val condBase = parseConditionalMaxSpeed(tags.optString("maxspeed:conditional", ""), isWinter)
@@ -326,10 +430,11 @@ object OsmRoadDataClient {
         val rawFwd = parseMaxSpeedTag(tags.optString("maxspeed:forward", ""), isWinter)
         val rawBwd = parseMaxSpeedTag(tags.optString("maxspeed:backward", ""), isWinter)
 
-        // 3. Zone / source tags (e.g. zone:maxspeed=LT:urban, source:maxspeed=LT:rural)
+        // 3. Zone / source tags (e.g. zone:maxspeed=LT:urban, source:maxspeed=LT:rural, maxspeed:type=LT:urban)
         val zoneLimit = parseMaxSpeedTag(tags.optString("zone:maxspeed", ""), isWinter)
             ?: parseMaxSpeedTag(tags.optString("maxspeed:type", ""), isWinter)
             ?: parseMaxSpeedTag(tags.optString("source:maxspeed", ""), isWinter)
+            ?: parseMaxSpeedTag(tags.optString("zone:traffic", ""), isWinter)
 
         val effFwd = condFwd ?: rawFwd
         val effBwd = condBwd ?: rawBwd
@@ -350,8 +455,13 @@ object OsmRoadDataClient {
             )
         }
 
-        // 4. Smart Lithuanian legal fallback with urban vs rural context detection
-        val inferred = defaultLithuaniaLimitForHighway(highway, tags, isWinter) ?: return null
+        // 4. Smart Lithuanian legal fallback with settlement/urban vs rural context detection
+        val inferred = defaultLithuaniaLimitForHighway(
+            highway = highway,
+            tags = tags,
+            isWinter = isWinter,
+            batchIsUrbanSettlement = batchIsUrbanSettlement
+        ) ?: return null
         return ResolvedTagLimits(
             baseLimitKmh = inferred,
             forwardLimitKmh = null,
@@ -425,21 +535,23 @@ object OsmRoadDataClient {
                 if (speedList.isEmpty()) return null
                 val medianKmh = speedList.sorted()[speedList.size / 2]
                 val step0 = leg0.optJSONArray("steps")?.optJSONObject(0)
+                val ref = step0?.optString("ref")?.trim().orEmpty()
+                val name = step0?.optString("name")?.trim().orEmpty()
                 val roadName = listOfNotNull(
-                    step0?.optString("ref")?.takeIf { it.isNotBlank() },
-                    step0?.optString("name")?.takeIf { it.isNotBlank() }
+                    ref.takeIf { it.isNotBlank() },
+                    name.takeIf { it.isNotBlank() }
                 ).joinToString(" • ")
 
                 val isWinter = isLithuaniaWinterSeason()
+                val inCity = isInsideLithuanianCityCore(lat, lng) || name.isNotBlank() && ref.isBlank()
                 val snappedLimit = when {
                     medianKmh >= 112.0 -> if (isWinter) 110 else 130
-                    medianKmh >= 97.0 -> if (isWinter) 100 else 110
-                    medianKmh >= 76.0 -> 90
-                    medianKmh >= 65.0 -> 80
-                    medianKmh >= 55.0 -> 70
-                    medianKmh >= 36.0 -> 50
-                    medianKmh >= 24.0 -> 30
-                    else -> 20
+                    medianKmh >= 96.0 -> if (isWinter) 100 else 110
+                    inCity && medianKmh < 68.0 -> 50
+                    medianKmh >= 62.0 -> 90
+                    medianKmh >= 54.0 -> if (inCity) 70 else 90
+                    medianKmh >= 34.0 -> 50
+                    else -> 30
                 }
                 RoadSpeedInfo(
                     limitKmh = snappedLimit,
@@ -453,32 +565,47 @@ object OsmRoadDataClient {
         }
     }
 
+    data class SectorSampleQuery(
+        val sectorId: String,
+        val roadRef: String,
+        val points: List<Pair<Double, Double>>
+    )
+
     /**
-     * Batch-resolves OpenStreetMap / openmap.lt `maxspeed` values for KTVIS speed sectors.
+     * Multi-point road-ref-aware OpenStreetMap speed limit resolver for KTVIS average speed sectors.
+     * Samples 3 points (25%, 50%, 75%) along each sector and matches the sector's road number (`ref`)
+     * so a single 70 km/h cross-street or short intersection sign never falsely lowers a 90 km/h sector.
      */
     suspend fun fetchBatchSectorSpeedLimits(
-        sectorMidpoints: List<Pair<String, Pair<Double, Double>>>
+        queries: List<SectorSampleQuery>
     ): Map<String, Int> = withContext(Dispatchers.IO) {
-        if (sectorMidpoints.isEmpty()) return@withContext emptyMap()
-        val result = HashMap<String, Int>(sectorMidpoints.size)
+        if (queries.isEmpty()) return@withContext emptyMap()
+        val result = HashMap<String, Int>(queries.size)
         val isWinter = isLithuaniaWinterSeason()
 
-        for (chunk in sectorMidpoints.chunked(45)) {
-            val unionWays = chunk.joinToString("\n") { (_, latLng) ->
-                String.format(
-                    Locale.US,
-                    "way(around:40,%.5f,%.5f)[\"highway\"~\"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential)$\"];",
-                    latLng.first,
-                    latLng.second
-                )
+        for (chunk in queries.chunked(20)) {
+            val unionWays = buildString {
+                for (q in chunk) {
+                    for (pt in q.points) {
+                        append(
+                            String.format(
+                                Locale.US,
+                                "way(around:45,%.5f,%.5f)[\"highway\"~\"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential)$\"];\n",
+                                pt.first,
+                                pt.second
+                            )
+                        )
+                    }
+                }
             }
-            val query = "[out:json][timeout:10];(\n$unionWays\n);out tags center;"
+            val query = "[out:json][timeout:12];(\n$unionWays);out tags center;"
             val json = executeOverpass(query) ?: continue
             val elements = json.optJSONArray("elements") ?: continue
 
             data class WaySample(
                 val lat: Double,
                 val lng: Double,
+                val ref: String,
                 val limitKmh: Int,
                 val hasExplicitMaxSpeed: Boolean,
                 val highway: String
@@ -494,37 +621,127 @@ object OsmRoadDataClient {
                 if (wLat.isNaN() || wLng.isNaN()) continue
 
                 val highway = tags.optString("highway", "").lowercase(Locale.ROOT)
-                val resolved = resolveOsmTagsSpeedLimits(tags, highway, isWinter) ?: continue
+                val ref = tags.optString("ref", "").uppercase(Locale.ROOT).trim()
+                val resolved = resolveOsmTagsSpeedLimits(
+                    tags = tags,
+                    highway = highway,
+                    isWinter = isWinter,
+                    batchIsUrbanSettlement = isInsideLithuanianCityCore(wLat, wLng)
+                ) ?: continue
 
                 ways += WaySample(
                     lat = wLat,
                     lng = wLng,
+                    ref = ref,
                     limitKmh = resolved.baseLimitKmh,
                     hasExplicitMaxSpeed = !resolved.isEstimated,
                     highway = highway
                 )
             }
 
-            for ((sectorId, mid) in chunk) {
-                var bestLimit: Int? = null
-                var bestScore = Double.MAX_VALUE
-                for (w in ways) {
-                    if (abs(w.lat - mid.first) > 0.012 || abs(w.lng - mid.second) > 0.018) continue
-                    val d = SectorSpeedEngine.haversineMeters(mid.first, mid.second, w.lat, w.lng)
-                    if (d > 850.0) continue
-                    val explicitBonus = if (w.hasExplicitMaxSpeed) 0.0 else 65.0
-                    val score = d + explicitBonus
-                    if (score < bestScore) {
-                        bestScore = score
-                        bestLimit = w.limitKmh
+            for (q in chunk) {
+                val sampleLimits = mutableListOf<Int>()
+                val targetRef = q.roadRef.uppercase(Locale.ROOT).trim()
+
+                for (pt in q.points) {
+                    var bestLimit: Int? = null
+                    var bestScore = Double.MAX_VALUE
+                    for (w in ways) {
+                        if (abs(w.lat - pt.first) > 0.014 || abs(w.lng - pt.second) > 0.022) continue
+                        val d = SectorSpeedEngine.haversineMeters(pt.first, pt.second, w.lat, w.lng)
+                        if (d > 900.0) continue
+
+                        val refMatches = targetRef.isNotBlank() &&
+                            w.ref.split(";", ",", " ").any { it.trim().equals(targetRef, ignoreCase = true) }
+                        val refMismatchPenalty = when {
+                            refMatches -> -180.0
+                            targetRef.isNotBlank() && w.ref.isNotBlank() -> 240.0
+                            targetRef.isNotBlank() && w.highway in setOf("residential", "unclassified", "tertiary") -> 160.0
+                            else -> 0.0
+                        }
+                        val explicitBonus = if (w.hasExplicitMaxSpeed) 0.0 else 45.0
+                        val score = d + explicitBonus + refMismatchPenalty
+                        if (score < bestScore) {
+                            bestScore = score
+                            bestLimit = w.limitKmh
+                        }
+                    }
+                    if (bestLimit != null) {
+                        sampleLimits += bestLimit
                     }
                 }
-                if (bestLimit != null) {
-                    result[sectorId] = bestLimit
+
+                if (sampleLimits.isNotEmpty()) {
+                    // Take the dominant (mode) speed limit across the 3 sector sample points,
+                    // breaking ties in favor of the higher main-road limit so a single intersection doesn't skew the sector
+                    val dominant = sampleLimits
+                        .groupingBy { it }
+                        .eachCount()
+                        .entries
+                        .sortedWith(compareByDescending<Map.Entry<Int, Int>> { it.value }.thenByDescending { it.key })
+                        .first()
+                        .key
+                    result[q.sectorId] = dominant
                 }
             }
         }
         result
+    }
+
+    /**
+     * Fetches verified stationary speed camera nodes (`highway=speed_camera`) across Lithuania from OpenStreetMap
+     * to cross-check and supplement KTVIS stationary speed camera locations and speed limits.
+     */
+    suspend fun fetchLithuaniaOsmSpeedCameras(): List<RoadAlert> = withContext(Dispatchers.IO) {
+        try {
+            val query = """
+                [out:json][timeout:10];
+                node["highway"="speed_camera"](53.88,20.90,56.46,26.88);
+                out tags 400;
+            """.trimIndent()
+            val json = executeOverpass(query) ?: return@withContext emptyList()
+            val elements = json.optJSONArray("elements") ?: return@withContext emptyList()
+            val cameras = ArrayList<RoadAlert>(elements.length())
+            val isWinter = isLithuaniaWinterSeason()
+
+            for (i in 0 until elements.length()) {
+                val el = elements.optJSONObject(i) ?: continue
+                val lat = el.optDouble("lat", Double.NaN)
+                val lng = el.optDouble("lon", Double.NaN)
+                if (lat.isNaN() || lng.isNaN()) continue
+                if (lat !in 53.88..56.46 || lng !in 20.90..26.88) continue
+
+                val id = el.optLong("id", i.toLong())
+                val tags = el.optJSONObject("tags") ?: JSONObject()
+                val maxspeed = parseMaxSpeedTag(tags.optString("maxspeed", ""), isWinter)
+                val name = tags.optString("name", "").ifBlank { tags.optString("description", "") }.trim()
+                val ref = tags.optString("ref", "").trim()
+                val noteParts = mutableListOf<String>()
+                if (ref.isNotBlank()) noteParts += ref
+                if (name.isNotBlank() && name != ref) noteParts += name
+                if (maxspeed != null) noteParts += "Leistinas greitis: $maxspeed km/h"
+                if (noteParts.isEmpty()) noteParts += "Stacionarus greičio matuoklis"
+
+                cameras += RoadAlert(
+                    id = "ktvis_osm_cam_$id",
+                    reporterUid = KtvisRadarClient.KTVIS_OFFICIAL_UID,
+                    reporterName = "KTVIS / OSM Lietuva",
+                    reporterCar = if (maxspeed != null) "$maxspeed km/h matuoklis" else "Stacionarus matuoklis",
+                    type = AlertType.SPEED_CAMERA.name,
+                    note = noteParts.joinToString(" • ").take(140),
+                    latitude = lat,
+                    longitude = lng,
+                    confirmCount = 1,
+                    dismissCount = 0,
+                    votedUids = emptyList(),
+                    active = true
+                )
+            }
+            cameras
+        } catch (e: Exception) {
+            Log.d(TAG, "OSM speed camera supplement skipped: ${e.message}")
+            emptyList()
+        }
     }
 
     suspend fun fetchAutomotivePois(
@@ -676,11 +893,11 @@ object OsmRoadDataClient {
         val clean = raw.trim().lowercase(Locale.ROOT)
         if (clean.isBlank() || clean == "none" || clean == "signals" || clean == "variable") return null
         when {
-            clean == "lt:urban" || clean == "urban" || clean.endsWith(":urban") -> return 50
-            clean == "lt:rural" || clean == "rural" || clean.endsWith(":rural") -> return 90
-            clean == "lt:trunk" || clean.endsWith(":trunk") -> return if (isWinter) 100 else 110
-            clean == "lt:motorway" || clean.endsWith(":motorway") -> return if (isWinter) 110 else 130
-            clean == "lt:living_street" || clean == "walk" || clean.endsWith(":living_street") -> return 20
+            clean.contains("urban") -> return 50
+            clean.contains("rural") -> return 90
+            clean.contains("trunk") -> return if (isWinter) 100 else 110
+            clean.contains("motorway") -> return if (isWinter) 110 else 130
+            clean.contains("living_street") || clean == "walk" -> return 20
             clean.contains("zone30") || clean.contains("zone:30") -> return 30
             clean.contains("zone40") || clean.contains("zone:40") -> return 40
             clean.contains("zone20") || clean.contains("zone:20") -> return 20
@@ -692,18 +909,20 @@ object OsmRoadDataClient {
     private fun defaultLithuaniaLimitForHighway(
         highway: String,
         tags: JSONObject,
-        isWinter: Boolean
+        isWinter: Boolean,
+        batchIsUrbanSettlement: Boolean
     ): Int? {
         val surface = tags.optString("surface", "").lowercase(Locale.ROOT)
         val isGravel = surface in setOf("gravel", "unpaved", "dirt", "compacted", "fine_gravel", "sand", "ground")
+        val isUrbanWay = batchIsUrbanSettlement || isLikelyUrbanLithuaniaStreet(tags)
 
         return when (highway) {
             "motorway" -> if (isWinter) 110 else 130
-            "motorway_link" -> 90
+            "motorway_link" -> if (isUrbanWay) 70 else 90
             "trunk" -> if (isWinter) 100 else 110
-            "trunk_link" -> 70
+            "trunk_link" -> if (isUrbanWay) 50 else 70
             "primary", "primary_link", "secondary", "secondary_link", "tertiary", "tertiary_link" -> {
-                if (isLikelyUrbanLithuaniaStreet(tags)) {
+                if (isUrbanWay) {
                     50
                 } else if (isGravel) {
                     70
@@ -711,18 +930,18 @@ object OsmRoadDataClient {
                     90
                 }
             }
-            "unclassified", "road" -> {
-                if (isLikelyUrbanLithuaniaStreet(tags)) 50 else if (isGravel) 70 else 70
+            "unclassified" -> {
+                if (isUrbanWay) 50 else if (isGravel) 70 else 90
             }
             "residential" -> 50
-            "living_street", "service" -> 20
+            "living_street" -> 20
             else -> null
         }
     }
 
     /**
-     * Detects whether an untagged primary/secondary/tertiary way is inside a Lithuanian city/town (50 km/h)
-     * rather than an open rural highway (90 km/h).
+     * Detects whether an untagged primary/secondary/tertiary/unclassified way is inside a Lithuanian
+     * settlement (50 km/h) rather than an open rural road (90 km/h).
      */
     private fun isLikelyUrbanLithuaniaStreet(tags: JSONObject): Boolean {
         val name = tags.optString("name", "").lowercase(Locale.ROOT).trim()
@@ -731,21 +950,25 @@ object OsmRoadDataClient {
         val sidewalk = tags.optString("sidewalk", "").lowercase(Locale.ROOT)
         val sidewalkLeft = tags.optString("sidewalk:left", "").lowercase(Locale.ROOT)
         val sidewalkRight = tags.optString("sidewalk:right", "").lowercase(Locale.ROOT)
+        val sidewalkBoth = tags.optString("sidewalk:both", "").lowercase(Locale.ROOT)
         val cycleway = tags.optString("cycleway", "").lowercase(Locale.ROOT)
+        val junction = tags.optString("junction", "").lowercase(Locale.ROOT)
         val hasSidewalk = (sidewalk.isNotBlank() && sidewalk != "no" && sidewalk != "none") ||
             (sidewalkLeft.isNotBlank() && sidewalkLeft != "no") ||
-            (sidewalkRight.isNotBlank() && sidewalkRight != "no")
+            (sidewalkRight.isNotBlank() && sidewalkRight != "no") ||
+            (sidewalkBoth.isNotBlank() && sidewalkBoth != "no")
         val hasCycleway = cycleway.isNotBlank() && cycleway != "no"
 
         val urbanNameMarkers = listOf(
             " g.", " gatv", " pr.", " prospekt", " al.", " alėj", " alej",
-            " skg.", " skersgatv", " a.", " aikšt", " aikst", " krantin", " tiltas", " žiedas"
+            " skg.", " skersgatv", " a.", " aikšt", " aikst", " krantin",
+            " tiltas", " žiedas", " pl.", " plent", " takas", " kel."
         )
-        val hasUrbanStreetName = urbanNameMarkers.any { name.contains(it) }
-
-        if (hasUrbanStreetName) return true
-        if (lit == "yes" && (hasSidewalk || hasCycleway || ref.isBlank())) return true
-        if (hasSidewalk && ref.isBlank()) return true
+        if (urbanNameMarkers.any { name.contains(it) }) return true
+        // In Lithuania, rural roads outside towns only have `ref` (e.g. "102", "A1") and no street `name`
+        if (name.isNotBlank() && ref.isBlank()) return true
+        if (hasSidewalk || hasCycleway) return true
+        if (lit == "yes" && (ref.isBlank() || junction == "roundabout")) return true
         return false
     }
 

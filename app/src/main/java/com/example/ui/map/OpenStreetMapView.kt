@@ -68,10 +68,13 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.VectorPainter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -97,6 +100,7 @@ import com.example.data.NavigationRoute
 import com.example.data.RoadAlert
 import com.example.data.SectorDirection
 import com.example.data.SpeedSector
+import com.example.data.WazeAlertCategory
 import com.example.telemetry.RoadSnapper
 import com.example.telemetry.SectorSpeedEngine
 import com.example.ui.theme.AcidLime
@@ -515,6 +519,21 @@ fun OpenStreetMapView(
         }
     }
 
+    // Vector Pictogram Painters for 60 FPS Canvas map pins (replaces single-letter glyphs!)
+    val cameraIconPainter = rememberVectorPainter(Icons.Filled.CameraAlt)
+    val policeIconPainter = rememberVectorPainter(Icons.Filled.LocalPolice)
+    val trafficLightIconPainter = rememberVectorPainter(Icons.Filled.Traffic)
+    val warningIconPainter = rememberVectorPainter(Icons.Filled.Warning)
+    val securityIconPainter = rememberVectorPainter(Icons.Filled.Security)
+    val roadWorksIconPainter = rememberVectorPainter(Icons.Filled.Construction)
+    val carWashIconPainter = rememberVectorPainter(Icons.Filled.LocalCarWash)
+    val fuelIconPainter = rememberVectorPainter(Icons.Filled.LocalGasStation)
+    val parkingIconPainter = rememberVectorPainter(Icons.Filled.LocalParking)
+    val videoCamIconPainter = rememberVectorPainter(Icons.Filled.Videocam)
+    val snowIconPainter = rememberVectorPainter(Icons.Filled.AcUnit)
+    val thermostatIconPainter = rememberVectorPainter(Icons.Filled.Thermostat)
+    val timelineIconPainter = rememberVectorPainter(Icons.Filled.Timeline)
+
     val latestLat by rememberUpdatedState(effCenterLat)
     val latestLng by rememberUpdatedState(effCenterLng)
     val latestZoom by rememberUpdatedState(effZoom)
@@ -599,8 +618,8 @@ fun OpenStreetMapView(
 
         // Pre-cluster Alerts & POIs strictly within expanded surface for 60 FPS performance
         val cullMarginPx = with(density) { 64.dp.toPx() }
-        val clusterCellPx = with(density) { 54.dp.toPx() }
-        val useClustering = effZoom < 13.4f
+        val clusterCellPx = with(density) { 46.dp.toPx() }
+        val useClustering = effZoom < 11.2f
 
         val alertClusters = buildAlertClusters(
             alerts = alerts,
@@ -987,20 +1006,27 @@ fun OpenStreetMapView(
                     drawCircle(color = AsphaltBlack, radius = 3f * densityPx, center = start)
                 }
 
-                // D. Automotive POIs (Car Washes [Self-Service vs Auto], Fuel Stations, Parking/Rest)
+                // D. Automotive POIs (Car Washes [Self-Service vs Auto], Fuel Stations, Parking/Rest) with Vector Pictograms
                 poiClusters.forEach { cluster ->
                     val center = Offset(cluster.x, cluster.y)
                     if (cluster.items.size == 1) {
                         val poi = cluster.items.first()
                         val accent = poiAccentColor(poi.type)
-                        val glyph = poiGlyph(poi.type)
-                        val r = 13f * densityPx
+                        val painter = when (poi.type) {
+                            AutomotivePoiType.CAR_WASH_SELF, AutomotivePoiType.CAR_WASH_AUTO -> carWashIconPainter
+                            AutomotivePoiType.FUEL -> fuelIconPainter
+                            AutomotivePoiType.PARKING_REST -> parkingIconPainter
+                        }
+                        val r = 13.5f * densityPx
                         rotate(degrees = counterRotateDeg, pivot = center) {
-                            drawCircle(color = AsphaltBlack.copy(alpha = 0.92f), radius = r, center = center)
+                            drawCircle(color = AsphaltBlack.copy(alpha = 0.94f), radius = r, center = center)
                             drawCircle(color = accent, radius = r, center = center, style = Stroke(width = 2f * densityPx))
-                            smallGlyphPaint.color = accent.toArgb()
-                            val baselineY = center.y - (smallGlyphPaint.descent() + smallGlyphPaint.ascent()) / 2f
-                            drawContext.canvas.nativeCanvas.drawText(glyph, center.x, baselineY, smallGlyphPaint)
+                            drawVectorIconCentered(
+                                painter = painter,
+                                center = center,
+                                iconSizePx = 15.5f * densityPx,
+                                tint = accent
+                            )
                         }
                         hitTargets += MarkerHitTarget(
                             x = center.x,
@@ -1077,10 +1103,10 @@ fun OpenStreetMapView(
                     if (cluster.items.size == 1) {
                         val item = cluster.items.first()
                         val accent = eismoinfoItemAccentColor(item)
-                        val glyph = eismoinfoGlyph(item)
                         val isTempPill = item.category == EismoinfoCategory.WEATHER_STATIONS && item.airTempC != null
                         rotate(degrees = counterRotateDeg, pivot = center) {
                             if (isTempPill) {
+                                val glyph = eismoinfoGlyph(item)
                                 val textW = badgeTextPaint.measureText(glyph)
                                 val pillW = (textW + 14f * densityPx).coerceAtLeast(36f * densityPx)
                                 val pillH = 22f * densityPx
@@ -1102,13 +1128,23 @@ fun OpenStreetMapView(
                                 val baselineY = center.y - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
                                 drawContext.canvas.nativeCanvas.drawText(glyph, center.x, baselineY, badgeTextPaint)
                             } else {
-                                val r = 13.5f * densityPx
+                                val r = 14f * densityPx
                                 drawCircle(color = accent.copy(alpha = 0.20f), radius = r + 3f * densityPx, center = center)
-                                drawCircle(color = AsphaltBlack.copy(alpha = 0.94f), radius = r, center = center)
+                                drawCircle(color = AsphaltBlack.copy(alpha = 0.95f), radius = r, center = center)
                                 drawCircle(color = accent, radius = r, center = center, style = Stroke(width = 2f * densityPx))
-                                smallGlyphPaint.color = accent.toArgb()
-                                val baselineY = center.y - (smallGlyphPaint.descent() + smallGlyphPaint.ascent()) / 2f
-                                drawContext.canvas.nativeCanvas.drawText(glyph, center.x, baselineY, smallGlyphPaint)
+                                val painter = when (item.category) {
+                                    EismoinfoCategory.ROAD_WORKS -> roadWorksIconPainter
+                                    EismoinfoCategory.WEATHER_STATIONS -> thermostatIconPainter
+                                    EismoinfoCategory.ROAD_CAMERAS -> videoCamIconPainter
+                                    EismoinfoCategory.DRIVING_CONDITIONS -> snowIconPainter
+                                    EismoinfoCategory.TRAFFIC_INTENSITY -> timelineIconPainter
+                                }
+                                drawVectorIconCentered(
+                                    painter = painter,
+                                    center = center,
+                                    iconSizePx = 16f * densityPx,
+                                    tint = accent
+                                )
                             }
                         }
                         hitTargets += MarkerHitTarget(
@@ -1146,22 +1182,37 @@ fun OpenStreetMapView(
                     }
                 }
 
-                // E. KTVIS & Community Road Alert Pins / Clusters (exact-centered, 60 FPS!)
+                // E. KTVIS, Waze & Community Road Alert Pins / Clusters with Vector Pictograms (exact-centered, 60 FPS!)
                 alertClusters.forEach { cluster ->
                     val center = Offset(cluster.x, cluster.y)
                     if (cluster.items.size == 1) {
                         val alert = cluster.items.first()
-                        val type = alert.typeEnum()
-                        val accent = alertAccentColor(type)
-                        val glyph = alertGlyph(type)
-                        val r = 14.5f * densityPx
+                        val accent = alertItemAccentColor(alert)
+                        val painter = when (alert.wazeCategory) {
+                            WazeAlertCategory.POLICE -> policeIconPainter
+                            WazeAlertCategory.ACCIDENT -> warningIconPainter
+                            WazeAlertCategory.HAZARD -> warningIconPainter
+                            WazeAlertCategory.JAM -> trafficLightIconPainter
+                            WazeAlertCategory.ROAD_WORKS -> roadWorksIconPainter
+                            null -> when (alert.typeEnum()) {
+                                AlertType.SPEED_CAMERA -> cameraIconPainter
+                                AlertType.POLICE -> policeIconPainter
+                                AlertType.TRAFFIC_LIGHT -> trafficLightIconPainter
+                                AlertType.HAZARD -> warningIconPainter
+                                AlertType.CHECKPOINT -> securityIconPainter
+                            }
+                        }
+                        val r = 15f * densityPx
                         rotate(degrees = counterRotateDeg, pivot = center) {
-                            drawCircle(color = accent.copy(alpha = 0.22f), radius = r + 3.5f * densityPx, center = center)
-                            drawCircle(color = AsphaltBlack.copy(alpha = 0.95f), radius = r, center = center)
+                            drawCircle(color = accent.copy(alpha = 0.24f), radius = r + 3.5f * densityPx, center = center)
+                            drawCircle(color = AsphaltBlack.copy(alpha = 0.96f), radius = r, center = center)
                             drawCircle(color = accent, radius = r, center = center, style = Stroke(width = 2.2f * densityPx))
-                            smallGlyphPaint.color = accent.toArgb()
-                            val baselineY = center.y - (smallGlyphPaint.descent() + smallGlyphPaint.ascent()) / 2f
-                            drawContext.canvas.nativeCanvas.drawText(glyph, center.x, baselineY, smallGlyphPaint)
+                            drawVectorIconCentered(
+                                painter = painter,
+                                center = center,
+                                iconSizePx = 17f * densityPx,
+                                tint = accent
+                            )
                         }
                         hitTargets += MarkerHitTarget(
                             x = center.x,
@@ -1171,12 +1222,18 @@ fun OpenStreetMapView(
                             onHit = { onAlertClick(alert) }
                         )
                     } else {
+                        val firstAlert = cluster.items.first()
+                        val clusterAccent = if (cluster.items.all { it.isWazeLive }) {
+                            alertItemAccentColor(firstAlert)
+                        } else {
+                            AmberFlash
+                        }
                         val r = 16.5f * densityPx
                         rotate(degrees = counterRotateDeg, pivot = center) {
-                            drawCircle(color = AmberFlash.copy(alpha = 0.24f), radius = r + 4f * densityPx, center = center)
+                            drawCircle(color = clusterAccent.copy(alpha = 0.24f), radius = r + 4f * densityPx, center = center)
                             drawCircle(color = AsphaltBlack.copy(alpha = 0.95f), radius = r, center = center)
-                            drawCircle(color = AmberFlash, radius = r, center = center, style = Stroke(width = 2.4f * densityPx))
-                            badgeTextPaint.color = AmberFlash.toArgb()
+                            drawCircle(color = clusterAccent, radius = r, center = center, style = Stroke(width = 2.4f * densityPx))
+                            badgeTextPaint.color = clusterAccent.toArgb()
                             val baselineY = center.y - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
                             drawContext.canvas.nativeCanvas.drawText(
                                 cluster.items.size.toString(),
@@ -1504,13 +1561,14 @@ private fun buildAlertClusters(
         }
         return result
     }
-    val buckets = HashMap<Long, MutableList<Pair<RoadAlert, Offset>>>()
+    val buckets = HashMap<String, MutableList<Pair<RoadAlert, Offset>>>()
     for (a in alerts) {
         val pt = project(a.latitude, a.longitude)
         if (!isPointNearViewport(pt, widthPxF, heightPxF, marginPx)) continue
         val gx = floor(pt.x / cellPx).toLong()
         val gy = floor(pt.y / cellPx).toLong()
-        val key = (gx shl 32) xor (gy and 0xFFFFFFFFL)
+        val kindTag = a.wazeCategory?.name ?: "STD_${a.typeEnum().name}"
+        val key = "${kindTag}_${gx}_${gy}"
         buckets.getOrPut(key) { ArrayList(4) }.add(a to pt)
     }
     return buckets.values.map { list ->
@@ -1706,6 +1764,40 @@ fun OsmLocationPickerMap(
     }
 }
 
+private fun DrawScope.drawVectorIconCentered(
+    painter: VectorPainter,
+    center: Offset,
+    iconSizePx: Float,
+    tint: Color
+) {
+    val half = iconSizePx * 0.5f
+    translate(left = center.x - half, top = center.y - half) {
+        with(painter) {
+            draw(
+                size = Size(iconSizePx, iconSizePx),
+                alpha = 1f,
+                colorFilter = ColorFilter.tint(tint)
+            )
+        }
+    }
+}
+
+fun wazeAccentColor(category: WazeAlertCategory): Color = when (category) {
+    WazeAlertCategory.POLICE -> Color(0xFF38BDF8)
+    WazeAlertCategory.HAZARD -> Color(0xFFFFAB00)
+    WazeAlertCategory.ACCIDENT -> Color(0xFFFF5252)
+    WazeAlertCategory.JAM -> Color(0xFFFF7043)
+    WazeAlertCategory.ROAD_WORKS -> Color(0xFFFF9100)
+}
+
+fun wazeIcon(category: WazeAlertCategory): ImageVector = when (category) {
+    WazeAlertCategory.POLICE -> Icons.Filled.LocalPolice
+    WazeAlertCategory.HAZARD -> Icons.Filled.Warning
+    WazeAlertCategory.ACCIDENT -> Icons.Filled.Warning
+    WazeAlertCategory.JAM -> Icons.Filled.Traffic
+    WazeAlertCategory.ROAD_WORKS -> Icons.Filled.Construction
+}
+
 fun alertAccentColor(type: AlertType): Color = when (type) {
     AlertType.SPEED_CAMERA -> AmberFlash
     AlertType.POLICE -> Color(0xFF448AFF)
@@ -1713,6 +1805,9 @@ fun alertAccentColor(type: AlertType): Color = when (type) {
     AlertType.HAZARD -> RadarCrimson
     AlertType.CHECKPOINT -> Color(0xFFD500F9)
 }
+
+fun alertItemAccentColor(alert: RoadAlert): Color =
+    alert.wazeCategory?.let { wazeAccentColor(it) } ?: alertAccentColor(alert.typeEnum())
 
 fun alertGlyph(type: AlertType): String = when (type) {
     AlertType.SPEED_CAMERA -> "R"
@@ -1729,6 +1824,9 @@ fun alertIcon(type: AlertType): ImageVector = when (type) {
     AlertType.HAZARD -> Icons.Filled.Warning
     AlertType.CHECKPOINT -> Icons.Filled.Security
 }
+
+fun alertItemIcon(alert: RoadAlert): ImageVector =
+    alert.wazeCategory?.let { wazeIcon(it) } ?: alertIcon(alert.typeEnum())
 
 fun poiAccentColor(type: AutomotivePoiType): Color = when (type) {
     AutomotivePoiType.CAR_WASH_SELF -> Color(0xFF29B6F6)

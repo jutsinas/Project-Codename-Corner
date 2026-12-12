@@ -29,9 +29,11 @@ data class KtvisSyncResult(
  * Keyless ArcGIS Enterprise REST client for Via Lietuva / KTVIS public speed camera & sector portal:
  * https://gis.ktvis.lt/arcgis/apps/View/index.html?appid=c77224aca7924495932f6070bb897b23
  *
- * Properly parses KTVIS measurement directions (didėjantis km, mažėjantis km, abiem kryptimis),
- * orients single-direction sector polylines from entry gate -> exit gate, and resolves sector
- * speed limits via OSRM + OpenStreetMap when KTVIS omits explicit speed limit attributes.
+ * - Accurately resolves stationary speed camera coordinates across WGS84, Web Mercator (EPSG:3857),
+ *   and Lithuanian LKS-94 (EPSG:3346), including multipoint features, and supplements with verified
+ *   Lithuanian OpenStreetMap stationary speed cameras (deduplicated within 110m).
+ * - Preserves KTVIS average speed sector polylines & directions, while resolving accurate Lithuanian
+ *   speed limits across 3 sample points (25%, 50%, 75%) matched by road number (`ref`).
  */
 object KtvisRadarClient {
     private const val TAG = "KtvisRadarClient"
@@ -49,30 +51,14 @@ object KtvisRadarClient {
     suspend fun fetchOfficialRadarsAndSectors(): KtvisSyncResult = withContext(Dispatchers.IO) {
         try {
             val appDataJson = getJson("$PORTAL_BASE/sharing/rest/content/items/$KTVIS_APP_ID/data?f=json")
-                ?: return@withContext KtvisSyncResult(
-                    emptyList(),
-                    emptyList(),
-                    "Nepavyko pasiekti KTVIS portalo (gis.ktvis.lt)"
-                )
+            val webmapId = appDataJson?.optJSONObject("values")?.optString("webmap").orEmpty()
+                .ifBlank { appDataJson?.optString("webmap").orEmpty() }
 
-            val webmapId = appDataJson.optJSONObject("values")?.optString("webmap").orEmpty()
-                .ifBlank { appDataJson.optString("webmap").orEmpty() }
-            if (webmapId.isBlank()) {
-                return@withContext KtvisSyncResult(
-                    emptyList(),
-                    emptyList(),
-                    "KTVIS žemėlapio konfigūracija nerasta"
-                )
-            }
+            val webmapJson = if (webmapId.isNotBlank()) {
+                getJson("$PORTAL_BASE/sharing/rest/content/items/$webmapId/data?f=json")
+            } else null
 
-            val webmapJson = getJson("$PORTAL_BASE/sharing/rest/content/items/$webmapId/data?f=json")
-                ?: return@withContext KtvisSyncResult(
-                    emptyList(),
-                    emptyList(),
-                    "Nepavyko nuskaityti KTVIS sluoksnių"
-                )
-
-            val opLayers = webmapJson.optJSONArray("operationalLayers") ?: JSONArray()
+            val opLayers = webmapJson?.optJSONArray("operationalLayers") ?: JSONArray()
             val queryTargets = mutableListOf<Pair<String, String>>() // (layerTitle, layerQueryBaseUrl)
 
             for (i in 0 until opLayers.length()) {
@@ -120,9 +106,13 @@ object KtvisRadarClient {
                     val attrs = feature.optJSONObject("attributes") ?: JSONObject()
                     val geom = feature.optJSONObject("geometry") ?: continue
 
+                    if (isFeatureInactiveOrRemoved(attrs)) continue
+
                     val objId = extractObjectId(attrs, fIdx)
                     val isPolyline = geometryType.contains("Polyline", ignoreCase = true) || geom.has("paths")
-                    val isPoint = geometryType.contains("Point", ignoreCase = true) || (geom.has("x") && geom.has("y"))
+                    val isPoint = geometryType.contains("Point", ignoreCase = true) ||
+                        (geom.has("x") && geom.has("y")) ||
+                        geom.has("points")
 
                     if (isPolyline) {
                         val paths = geom.optJSONArray("paths") ?: continue
@@ -130,7 +120,6 @@ object KtvisRadarClient {
                         if (rawPoints.size >= 2) {
                             val (parsedDirection, directionNote) = parseDirection(attrs, layerTitle)
                             val baseSimplified = SectorSpeedEngine.downsamplePolyline(rawPoints, maxPoints = 64)
-                            // KTVIS LRS polylines run along increasing road km; reverse vertices when measuring decreasing km
                             val orientedPoints = if (parsedDirection == SectorDirection.REVERSE) {
                                 baseSimplified.reversed()
                             } else {
@@ -146,8 +135,9 @@ object KtvisRadarClient {
                             if (explicitKtvisLimit == null) {
                                 missingKtvisSpeedSectorIds += sectorId
                             }
-                            val speedLimit = explicitKtvisLimit ?: 90
                             val label = buildSectorName(attrs, layerTitle, objId)
+                            val fallbackDefault = inferDefaultLithuaniaSectorSpeed(label, start, end)
+                            val speedLimit = explicitKtvisLimit ?: fallbackDefault
 
                             sectors += SpeedSector(
                                 id = sectorId,
@@ -168,30 +158,60 @@ object KtvisRadarClient {
                             )
                         }
                     } else if (isPoint) {
-                        val rawX = geom.optDouble("x", Double.NaN)
-                        val rawY = geom.optDouble("y", Double.NaN)
-                        val latLng = normalizeToWgs84(rawX, rawY) ?: continue
-                        val note = buildPointNote(attrs, layerTitle)
-                        radars += RoadAlert(
-                            id = "ktvis_pt_${layerIdx}_$objId",
-                            reporterUid = KTVIS_OFFICIAL_UID,
-                            reporterName = "KTVIS (Via Lietuva)",
-                            reporterCar = "Oficialus matuoklis",
-                            type = AlertType.SPEED_CAMERA.name,
-                            note = note,
-                            latitude = latLng.first,
-                            longitude = latLng.second,
-                            confirmCount = 1,
-                            dismissCount = 0,
-                            votedUids = emptyList(),
-                            active = true
-                        )
+                        val pointCoords = extractPointCoordinates(geom) ?: continue
+                        if (!isInsideLithuania(pointCoords.first, pointCoords.second)) continue
+                        val explicitLimit = extractExplicitKtvisSpeedLimit(attrs, layerTitle)
+                        val note = buildPointNote(attrs, layerTitle, explicitLimit)
+                        val isDuplicatePoint = radars.any { existing ->
+                            SectorSpeedEngine.haversineMeters(
+                                existing.latitude,
+                                existing.longitude,
+                                pointCoords.first,
+                                pointCoords.second
+                            ) < 35.0
+                        }
+                        if (!isDuplicatePoint) {
+                            radars += RoadAlert(
+                                id = "ktvis_pt_${layerIdx}_$objId",
+                                reporterUid = KTVIS_OFFICIAL_UID,
+                                reporterName = "KTVIS (Via Lietuva)",
+                                reporterCar = if (explicitLimit != null) "$explicitLimit km/h matuoklis" else "Oficialus matuoklis",
+                                type = AlertType.SPEED_CAMERA.name,
+                                note = note,
+                                latitude = pointCoords.first,
+                                longitude = pointCoords.second,
+                                confirmCount = 1,
+                                dismissCount = 0,
+                                votedUids = emptyList(),
+                                active = true
+                            )
+                        }
                     }
                 }
             }
 
-            // Enrich KTVIS sector speed limits using OSRM route speed/road metadata + OpenStreetMap maxspeed tags
-            // whenever KTVIS did not provide explicit speed data (or to refine road limits on A1..A21 / regional roads).
+            // Supplement stationary speed cameras with verified OpenStreetMap Lithuania speed_camera nodes
+            // (covers municipal city radars in Vilnius, Kaunas, Klaipėda, etc. and validates exact road coordinates)
+            val osmCameras = try {
+                OsmRoadDataClient.fetchLithuaniaOsmSpeedCameras()
+            } catch (_: Exception) {
+                emptyList()
+            }
+            for (osmCam in osmCameras) {
+                val alreadyInKtvis = radars.any { ktvisCam ->
+                    SectorSpeedEngine.haversineMeters(
+                        ktvisCam.latitude,
+                        ktvisCam.longitude,
+                        osmCam.latitude,
+                        osmCam.longitude
+                    ) <= 115.0
+                }
+                if (!alreadyInKtvis) {
+                    radars += osmCam
+                }
+            }
+
+            // Enrich KTVIS sector speed limits using 3-point ref-aware OpenStreetMap lookup + KET legal road rules
             val uniqueSectors = sectors.distinctBy { it.id }
             val enrichedSectors = enrichSectorsWithOsrmAndOpenMapSpeedLimits(
                 sectors = uniqueSectors,
@@ -215,13 +235,36 @@ object KtvisRadarClient {
         }
     }
 
-    /**
-     * Parses KTVIS sector measurement direction from ArcGIS feature attributes and layer title.
-     * Supports Lithuanian terms used in Via Lietuva / KTVIS datasets:
-     * - "abiem kryptimis" / "abi" / "dvipusė" / "K+D" / "A ir B" -> BIDIRECTIONAL
-     * - "mažėjantis kilometražas" / "mažėj." / "kairė" / "atgal" / km_nuo > km_iki -> REVERSE
-     * - "didėjantis kilometražas" / "didėj." / "dešinė" / "pirmyn" / km_nuo < km_iki -> FORWARD
-     */
+    private fun isFeatureInactiveOrRemoved(attrs: JSONObject): Boolean {
+        val statusRaw = findFirstAttr(
+            attrs,
+            listOf("busena", "būsena", "status", "veikimas", "aktyvus")
+        )?.lowercase(Locale.ROOT)?.trim() ?: return false
+        val inactiveTokens = listOf("neveik", "išmont", "ismont", "panaik", "archyv", "neaktyv", "demont")
+        return inactiveTokens.any { statusRaw.contains(it) }
+    }
+
+    private fun extractPointCoordinates(geom: JSONObject): Pair<Double, Double>? {
+        val rawX = geom.optDouble("x", Double.NaN)
+        val rawY = geom.optDouble("y", Double.NaN)
+        if (!rawX.isNaN() && !rawY.isNaN()) {
+            normalizeToWgs84(rawX, rawY)?.let { return it }
+        }
+        val pointsArr = geom.optJSONArray("points")
+        if (pointsArr != null && pointsArr.length() > 0) {
+            val pt0 = pointsArr.optJSONArray(0)
+            if (pt0 != null && pt0.length() >= 2) {
+                val px = pt0.optDouble(0, Double.NaN)
+                val py = pt0.optDouble(1, Double.NaN)
+                normalizeToWgs84(px, py)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun isInsideLithuania(lat: Double, lng: Double): Boolean =
+        lat in 53.88..56.46 && lng in 20.90..26.88
+
     private fun parseDirection(attrs: JSONObject, layerTitle: String): Pair<SectorDirection, String> {
         val dirRaw = findFirstAttr(
             attrs,
@@ -247,7 +290,6 @@ object KtvisRadarClient {
 
         val dirLower = dirRaw?.lowercase(Locale.ROOT)?.trim().orEmpty()
 
-        // 1. Explicit bidirectional check (highest priority so "didėj. ir mažėj." isn't misread as one-way)
         val bidirectionalTokens = listOf(
             "abiem", "abipus", "dvipus", "both", "į abi", "i abi", "abi krypt",
             "k+d", "d+k", "k/d", "d/k", "a ir b", "a/b", "kairė ir dešinė", "kaire ir desine",
@@ -261,7 +303,6 @@ object KtvisRadarClient {
             return SectorDirection.BIDIRECTIONAL to cleanNote
         }
 
-        // 2. Explicit decreasing km / left-side / reverse direction
         val reverseTokens = listOf(
             "mažėj", "mazej", "maž.", "maz.", "atgal", "priešing", "priesing",
             "kair", "b->a", "b - a", "km maž", "km maz", "decreasing", "reverse"
@@ -273,7 +314,6 @@ object KtvisRadarClient {
             return SectorDirection.REVERSE to cleanNote
         }
 
-        // 3. Explicit increasing km / right-side / forward direction
         val forwardTokens = listOf(
             "didėj", "didej", "did.", "pirmyn", "dešin", "desin",
             "a->b", "a - b", "km did", "increasing", "forward"
@@ -285,7 +325,6 @@ object KtvisRadarClient {
             return SectorDirection.FORWARD to cleanNote
         }
 
-        // 4. Fallback: compare start km vs end km if numeric attributes exist
         val kmStart = findFirstDoubleAttr(attrs, listOf("km_nuo", "pradzia_km", "nuo_km", "km_prad", "from_km"))
         val kmEnd = findFirstDoubleAttr(attrs, listOf("km_iki", "pabaiga_km", "iki_km", "km_pab", "to_km"))
         if (kmStart != null && kmEnd != null && abs(kmStart - kmEnd) > 0.05) {
@@ -296,7 +335,6 @@ object KtvisRadarClient {
             }
         }
 
-        // 5. Safe fallback when KTVIS feature omits direction metadata
         return SectorDirection.BIDIRECTIONAL to "Abiem kryptimis"
     }
 
@@ -355,19 +393,32 @@ object KtvisRadarClient {
     }
 
     /**
-     * Converts Esri (x, y) into (lat, lng). Handles WGS84 directly and Web Mercator (EPSG:3857) if returned.
+     * Converts Esri (x, y) into WGS84 (lat, lng).
+     * Handles WGS84 directly (including swapped lat/lng), Lithuanian LKS-94 (EPSG:3346), and Web Mercator (EPSG:3857).
      */
     private fun normalizeToWgs84(x: Double, y: Double): Pair<Double, Double>? {
         if (x.isNaN() || y.isNaN()) return null
-        if (abs(x) <= 180.0 && abs(y) <= 90.0) {
+        // 1. Standard WGS84 (x = lng 20..27, y = lat 53..57)
+        if (y in 53.85..56.50 && x in 20.85..26.90) {
             return y to x
         }
-        // Web Mercator fallback (EPSG:3857 / 102100)
+        // Swapped WGS84 (x = lat, y = lng)
+        if (x in 53.85..56.50 && y in 20.85..26.90) {
+            return x to y
+        }
+        // 2. Lithuanian LKS-94 (EPSG:3346): Easting ~300,000..750,000, Northing ~5,950,000..6,300,000
+        if (x in 250_000.0..780_000.0 && y in 5_900_000.0..6_350_000.0) {
+            return EismoinfoClient.lks94ToWgs84(x, y)
+        }
+        if (y in 250_000.0..780_000.0 && x in 5_900_000.0..6_350_000.0) {
+            return EismoinfoClient.lks94ToWgs84(y, x)
+        }
+        // 3. Web Mercator fallback (EPSG:3857 / 102100)
         if (abs(x) in 1_000_000.0..20_037_509.0 && abs(y) in 1_000_000.0..20_037_509.0) {
             val lng = (x / 20037508.34) * 180.0
             val latRad = 2.0 * atan(exp((y / 20037508.34) * PI)) - PI / 2.0
             val lat = latRad * 180.0 / PI
-            if (lat in -85.0..85.0 && lng in -180.0..180.0) {
+            if (isInsideLithuania(lat, lng)) {
                 return lat to lng
             }
         }
@@ -387,9 +438,8 @@ object KtvisRadarClient {
     }
 
     /**
-     * Strictly parses explicit speed limit fields (e.g. `leistinas_greitis`, `greicio_riba`, `maxspeed`, `vmax`, `70 km/h`)
-     * WITHOUT accidentally matching layer titles like "Vidutinio greičio matuokliai" + road numbers like "102", "130", "141"!
-     * Returns `null` when KTVIS did not provide explicit speed limit data so the caller can resolve it from OSRM.
+     * Strictly parses explicit speed limit fields (e.g. `leistinas_greitis`, `greicio_riba`, `maxspeed`, `vmax`, `90 km/h`)
+     * WITHOUT matching road numbers like "102", "130", "141"!
      */
     private fun extractExplicitKtvisSpeedLimit(
         attrs: JSONObject,
@@ -410,7 +460,6 @@ object KtvisRadarClient {
             val raw = attrs.opt(k)?.toString()?.trim() ?: continue
             if (raw.isBlank() || raw.equals("null", ignoreCase = true)) continue
 
-            // 1. Direct numeric speed limit column (must NOT be layer/type/name column that contains road numbers like 102/130)
             if (kl in explicitSpeedKeys ||
                 ((kl.contains("riba") || kl.contains("limit") || kl.contains("vmax") || kl == "greitis") &&
                     !kl.contains("vidutin") && !kl.contains("matuok") && !kl.contains("pavadin") && !kl.contains("kel"))
@@ -422,14 +471,12 @@ object KtvisRadarClient {
                 }
             }
 
-            // 2. Explicit "XX km/h" text inside notes/descriptions
             val kmhMatch = explicitKmhRegex.find(raw)?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (kmhMatch != null && kmhMatch in validLimits) {
                 return kmhMatch
             }
         }
 
-        // Check layerTitle only if it explicitly writes "XX km/h"
         explicitKmhRegex.find(layerTitle)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
             if (it in validLimits) return it
         }
@@ -437,9 +484,61 @@ object KtvisRadarClient {
         return null
     }
 
+    private fun extractRoadRefFromSectorName(name: String): String {
+        val clean = name.uppercase(Locale.ROOT)
+        Regex("\\b(A[1-9]|A1[0-9]|A2[0-1])\\b").find(clean)?.groupValues?.getOrNull(1)?.let { return it }
+        Regex("^\\s*([1-9]\\d{2,3})\\b").find(clean)?.groupValues?.getOrNull(1)?.let { return it }
+        Regex("\\b([1-9]\\d{2,3})\\s*•").find(clean)?.groupValues?.getOrNull(1)?.let { return it }
+        return ""
+    }
+
     /**
-     * Resolves KTVIS sector speed limits using OSRM (`route/v1/driving` with `annotations=speed,duration,distance` & `steps=true`)
-     * combined with OpenStreetMap `maxspeed` tags whenever KTVIS does not provide explicit speed limit data.
+     * Infers the legal Lithuanian KET default speed limit for a KTVIS sector based on road number and season.
+     */
+    private fun inferDefaultLithuaniaSectorSpeed(
+        sectorName: String,
+        start: Pair<Double, Double>,
+        end: Pair<Double, Double>
+    ): Int {
+        val isWinter = OsmRoadDataClient.isLithuaniaWinterSeason()
+        val ref = extractRoadRefFromSectorName(sectorName)
+        val lowerName = sectorName.lowercase(Locale.ROOT)
+        val isUrbanStreet = lowerName.contains(" g.") ||
+            lowerName.contains(" gatv") ||
+            lowerName.contains(" pr.") ||
+            lowerName.contains(" prospekt") ||
+            lowerName.contains(" al.")
+
+        if (isUrbanStreet && !lowerName.contains("aplinkkel")) {
+            return 50
+        }
+        return when (ref) {
+            "A2" -> if (isWinter) 110 else 130
+            "A1" -> {
+                // West of Kaunas (~23.85° E) A1 is motorway (130/110); East of Kaunas (Vilnius-Kaunas) is expressway (110/100)
+                val midLng = (start.second + end.second) / 2.0
+                if (midLng < 23.82) {
+                    if (isWinter) 110 else 130
+                } else {
+                    if (isWinter) 100 else 110
+                }
+            }
+            "A5" -> {
+                // Southern A5 motorway section toward Polish border / Marijampolė
+                val midLat = (start.first + end.first) / 2.0
+                if (midLat < 54.72) {
+                    if (isWinter) 110 else 130
+                } else {
+                    90
+                }
+            }
+            else -> 90
+        }
+    }
+
+    /**
+     * Resolves KTVIS sector speed limits using 3-point ref-aware OpenStreetMap maxspeed tags
+     * cross-checked with Lithuanian KET road classification rules.
      */
     private suspend fun enrichSectorsWithOsrmAndOpenMapSpeedLimits(
         sectors: List<SpeedSector>,
@@ -447,21 +546,29 @@ object KtvisRadarClient {
     ): List<SpeedSector> = coroutineScope {
         if (sectors.isEmpty()) return@coroutineScope sectors
         try {
-            val midpoints = sectors.map { sec ->
+            val sampleQueries = sectors.map { sec ->
                 val pts = sec.decodedRoutePoints()
-                val mid = SectorSpeedEngine.interpolateAlongPolyline(pts, 0.5f)
-                sec.id to mid
+                val p25 = SectorSpeedEngine.interpolateAlongPolyline(pts, 0.25f)
+                val p50 = SectorSpeedEngine.interpolateAlongPolyline(pts, 0.50f)
+                val p75 = SectorSpeedEngine.interpolateAlongPolyline(pts, 0.75f)
+                val ref = extractRoadRefFromSectorName(sec.name)
+                OsmRoadDataClient.SectorSampleQuery(
+                    sectorId = sec.id,
+                    roadRef = ref,
+                    points = listOf(p25, p50, p75)
+                )
             }
+
             val osmLimits = try {
-                OsmRoadDataClient.fetchBatchSectorSpeedLimits(midpoints)
+                OsmRoadDataClient.fetchBatchSectorSpeedLimits(sampleQueries)
             } catch (_: Exception) {
                 emptyMap()
             }
 
-            // For sectors where KTVIS omitted speed data, query OSRM in parallel chunks of 8
+            // Query OSRM only for sectors where both KTVIS and 3-point OSM had no match
             val osrmLimits = mutableMapOf<String, Int>()
             val targetsForOsrm = sectors.filter { sec ->
-                sec.id in missingKtvisSpeedSectorIds || osmLimits[sec.id] == null
+                sec.id in missingKtvisSpeedSectorIds && osmLimits[sec.id] == null
             }
 
             targetsForOsrm.chunked(8).forEach { batch ->
@@ -478,21 +585,26 @@ object KtvisRadarClient {
             }
 
             sectors.map { sec ->
-                // When KTVIS didn't provide speed data, prefer OSRM's route-level speed evaluation
-                // cross-checked with OSM maxspeed tags.
-                val osrmLimit = osrmLimits[sec.id]
-                val osmLimit = osmLimits[sec.id]
-                val resolvedLimit = when {
-                    sec.id in missingKtvisSpeedSectorIds -> osrmLimit ?: osmLimit
-                    else -> osmLimit ?: osrmLimit
-                }
-                if (resolvedLimit != null && resolvedLimit in 30..130) {
-                    sec.copy(
-                        speedLimitKmh = resolvedLimit,
-                        originalKtvisLimitKmh = resolvedLimit
-                    )
-                } else {
+                if (sec.id !in missingKtvisSpeedSectorIds) {
+                    // Explicit KTVIS speed attribute was present
                     sec
+                } else {
+                    val osmLimit = osmLimits[sec.id]
+                    val osrmLimit = osrmLimits[sec.id]
+                    val ketFallback = inferDefaultLithuaniaSectorSpeed(
+                        sectorName = sec.name,
+                        start = sec.startLat to sec.startLng,
+                        end = sec.endLat to sec.endLng
+                    )
+                    val resolvedLimit = osmLimit ?: osrmLimit ?: ketFallback
+                    if (resolvedLimit in 30..130) {
+                        sec.copy(
+                            speedLimitKmh = resolvedLimit,
+                            originalKtvisLimitKmh = resolvedLimit
+                        )
+                    } else {
+                        sec
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -502,9 +614,7 @@ object KtvisRadarClient {
     }
 
     /**
-     * Queries OSRM along the KTVIS sector's entry -> midpoint -> exit coordinates to inspect
-     * OSRM segment speeds (`annotations.speed`), step durations/distances, road `ref` (e.g. A1, A2, 102, 130),
-     * and road `name` to derive the exact road speed limit.
+     * Fallback OSRM speed resolver calibrated to Lithuanian KET legal limits (accounting for OSRM's ~78% ETA scaling on rural roads).
      */
     private fun resolveSectorSpeedLimitViaOsrm(sector: SpeedSector): Int? {
         return try {
@@ -562,54 +672,39 @@ object KtvisRadarClient {
                 }
             }
 
-            if (segmentSpeedsKmh.isEmpty()) {
-                val totalDist = route0.optDouble("distance", 0.0)
-                val totalDur = route0.optDouble("duration", 0.0)
-                if (totalDist > 100.0 && totalDur > 1.0) {
-                    segmentSpeedsKmh += ((totalDist / totalDur) * 3.6)
-                }
-            }
-
             if (segmentSpeedsKmh.isEmpty()) return null
 
             val sortedSpeeds = segmentSpeedsKmh.sorted()
-            // 75th percentile speed represents the steady cruise speed along the sector in OSRM
             val p75Index = ((sortedSpeeds.size - 1) * 0.75).roundToInt().coerceIn(0, sortedSpeeds.lastIndex)
             val osrmCruiseKmh = sortedSpeeds[p75Index]
 
             val combinedRef = (refs.joinToString(" ") + " " + sector.name).uppercase(Locale.ROOT)
             val combinedName = (names.joinToString(" ") + " " + sector.name).lowercase(Locale.ROOT)
+            val isWinter = OsmRoadDataClient.isLithuaniaWinterSeason()
 
             val isMagistralinisA = Regex("\\bA([1-9]|1[0-9]|2[0-1])\\b").containsMatchIn(combinedRef)
-            val isHighSpeedHighwayA = Regex("\\b(A1|A2|A5|A9|A11)\\b").containsMatchIn(combinedRef)
+            val isHighSpeedHighwayA = Regex("\\b(A1|A2|A5)\\b").containsMatchIn(combinedRef)
             val isRegionalOrKrasto = Regex("\\b([1-9]\\d{2,3})\\b").containsMatchIn(combinedRef) && !isMagistralinisA
-            val isUrbanStreet = combinedName.contains(" g.") ||
+            val isUrbanStreet = (combinedName.contains(" g.") ||
                 combinedName.contains(" gatv") ||
                 combinedName.contains(" pr.") ||
                 combinedName.contains(" prospekt") ||
-                combinedName.contains(" al.")
+                combinedName.contains(" al.")) && !combinedName.contains("aplinkkel")
 
-            // Map OSRM's modeled cruise speed (which OSRM scales to ~85-95% of maxspeed) to Lithuanian legal limits
+            // Calibrated to OSRM car.lua speed profile (where rural 90 km/h roads model at 62..78 km/h ETA speed)
             val rawSnapped = when {
-                osrmCruiseKmh >= 114.0 -> 130
-                osrmCruiseKmh >= 98.0 -> 110
-                osrmCruiseKmh >= 91.0 -> 100
-                osrmCruiseKmh >= 74.0 -> 90
-                osrmCruiseKmh >= 67.0 -> 80
-                osrmCruiseKmh >= 56.0 -> 70
-                osrmCruiseKmh >= 38.0 -> 50
-                else -> 40
+                osrmCruiseKmh >= 110.0 -> if (isWinter) 110 else 130
+                osrmCruiseKmh >= 94.0 -> if (isWinter) 100 else 110
+                osrmCruiseKmh >= 60.0 -> if (isUrbanStreet) 70 else 90
+                osrmCruiseKmh >= 50.0 -> if (isUrbanStreet) 50 else 70
+                else -> 50
             }
 
             return when {
-                // Krašto (101–233) & Rajoniniai (1001+) roads in Lithuania never exceed 90 km/h
-                isRegionalOrKrasto -> rawSnapped.coerceIn(50, 90)
-                // High-speed A-highways (A1, A2, A5, etc.)
-                isHighSpeedHighwayA -> rawSnapped.coerceIn(70, 130)
-                // Other A-roads (A3, A4, A6..A21)
-                isMagistralinisA -> rawSnapped.coerceIn(50, 110)
-                // Urban streets
-                isUrbanStreet && rawSnapped > 80 -> 70
+                isRegionalOrKrasto -> rawSnapped.coerceIn(70, 90)
+                isHighSpeedHighwayA -> rawSnapped.coerceIn(90, 130)
+                isMagistralinisA -> rawSnapped.coerceIn(70, 110)
+                isUrbanStreet -> rawSnapped.coerceIn(50, 80)
                 else -> rawSnapped.coerceIn(50, 90)
             }
         } catch (e: Exception) {
@@ -632,14 +727,16 @@ object KtvisRadarClient {
         }
     }
 
-    private fun buildPointNote(attrs: JSONObject, layerTitle: String): String {
+    private fun buildPointNote(attrs: JSONObject, layerTitle: String, explicitLimit: Int?): String {
         val roadNum = findFirstAttr(attrs, listOf("kelio_nr", "kel_nr", "nr", "road_nr", "kelias"))
         val km = findFirstAttr(attrs, listOf("km", "kilometr", "vieta", "pavadinim", "apras"))
         val dir = findFirstAttr(attrs, listOf("kryptis", "kelio_kryptis", "puse"))
+        val limitLabel = explicitLimit?.let { "Leistinas greitis: $it km/h" }
         val parts = listOfNotNull(
             roadNum?.takeIf { it.isNotBlank() },
             km?.takeIf { it.isNotBlank() && it != roadNum },
-            dir?.takeIf { it.isNotBlank() && it != km && it != roadNum }
+            dir?.takeIf { it.isNotBlank() && it != km && it != roadNum },
+            limitLabel
         )
         return if (parts.isNotEmpty()) {
             parts.joinToString(" • ").take(140)

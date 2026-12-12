@@ -6,10 +6,13 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.Location
 import android.os.Build
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Surface
 import android.view.WindowManager
+import com.google.android.gms.location.Granularity
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -40,51 +43,171 @@ class LocationTracker(context: Context) {
     @SuppressLint("MissingPermission")
     fun observeLocationUpdates(intervalMs: Long = 1000L): Flow<GpsSample> = callbackFlow {
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
-            .setMinUpdateIntervalMillis(400L)
+            .setMinUpdateIntervalMillis(450L)
             .setMinUpdateDistanceMeters(0f)
+            .setGranularity(Granularity.GRANULARITY_FINE)
             .setWaitForAccurateLocation(false)
             .build()
 
         var prevLat: Double? = null
         var prevLng: Double? = null
-        var prevTimeMs: Long = 0L
+        var prevFixElapsedNs: Long = 0L
+        var prevWallTimeMs: Long = 0L
+        var lastGoodGpsMs: Long = 0L
         var lastHeading: Double = 0.0
+        var filteredSpeedMps: Double = 0.0
+        var hasSpeedState = false
+        val recentSpeedWindow = ArrayDeque<Double>(4)
 
-        fun emitLocation(
-            lat: Double,
-            lng: Double,
-            rawSpeedMps: Float?,
-            rawBearing: Float?,
-            accuracy: Float
-        ) {
+        fun emitLocation(loc: Location, isInitialCachedFix: Boolean) {
             val nowMs = System.currentTimeMillis()
+            val fixAgeMs = nowMs - loc.time
+            if (isInitialCachedFix && (fixAgeMs < -5000L || fixAgeMs > 6000L)) {
+                // Ignore stale lastLocation speed/fix on startup so speedometer doesn't flash an old value
+                return
+            }
+
+            val accuracy = if (loc.hasAccuracy()) loc.accuracy else 18f
+            // Reject sudden coarse Wi-Fi/Cell triangulation jumps when fine GPS was recently active
+            if (accuracy > 32f && (nowMs - lastGoodGpsMs) < 7000L) {
+                return
+            }
+            if (accuracy <= 16f) {
+                lastGoodGpsMs = nowMs
+            }
+
+            val lat = loc.latitude
+            val lng = loc.longitude
+            val fixElapsedNs = loc.elapsedRealtimeNanos
+            val dtSec = when {
+                prevFixElapsedNs > 0L && fixElapsedNs > prevFixElapsedNs ->
+                    ((fixElapsedNs - prevFixElapsedNs) / 1_000_000_000.0).coerceIn(0.25, 10.0)
+                prevWallTimeMs > 0L && nowMs > prevWallTimeMs ->
+                    ((nowMs - prevWallTimeMs) / 1000.0).coerceIn(0.25, 10.0)
+                else -> 0.0
+            }
+
+            // Deduplicate near-simultaneous fused callbacks (< 220ms apart)
+            if (prevFixElapsedNs > 0L && fixElapsedNs > prevFixElapsedNs &&
+                (fixElapsedNs - prevFixElapsedNs) < 220_000_000L
+            ) {
+                return
+            }
+
             val pLat = prevLat
             val pLng = prevLng
-            val dtSec = if (prevTimeMs > 0L) ((nowMs - prevTimeMs) / 1000.0).coerceIn(0.2, 10.0) else 0.0
             val movedMeters = if (pLat != null && pLng != null) {
                 SectorSpeedEngine.haversineMeters(pLat, pLng, lat, lng)
             } else 0.0
 
-            val computedSpeedMps = when {
-                rawSpeedMps != null && rawSpeedMps >= 0f -> rawSpeedMps.toDouble()
-                dtSec > 0.0 && movedMeters in 1.5..200.0 -> movedMeters / dtSec
-                else -> 0.0
+            val hasDoppler = loc.hasSpeed() && !isInitialCachedFix
+            val rawDopplerMps = if (hasDoppler) loc.speed.toDouble().coerceAtLeast(0.0) else null
+            val speedAccMps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && loc.hasSpeedAccuracy()) {
+                loc.speedAccuracyMetersPerSecond.toDouble().coerceAtLeast(0.1)
+            } else {
+                1.5
             }
-            val kmh = (computedSpeedMps * 3.6).roundToInt().coerceIn(0, 400)
 
+            val geomSpeedMps = if (pLat != null && pLng != null && dtSec >= 0.35 && movedMeters <= 95.0 * dtSec) {
+                movedMeters / dtSec
+            } else {
+                null
+            }
+
+            // Stationary deadzone: eliminate false 3-10 km/h speed jitter when parked or stopped at traffic lights
+            val noiseFloorMeters = maxOf(1.6, accuracy * 0.24)
+            val isStationary = (rawDopplerMps != null && rawDopplerMps < 0.72 && (geomSpeedMps == null || geomSpeedMps < 1.35)) ||
+                (rawDopplerMps == null && movedMeters < noiseFloorMeters) ||
+                (dtSec >= 0.7 && movedMeters < 0.85 && (rawDopplerMps == null || rawDopplerMps < 1.15))
+
+            val fusedInstantSpeedMps = when {
+                isStationary -> 0.0
+                rawDopplerMps != null && geomSpeedMps != null -> {
+                    when {
+                        // Fused callback sometimes reports 0.0 Doppler on a secondary provider while car is moving
+                        rawDopplerMps < 0.4 && geomSpeedMps > 3.2 && accuracy <= 15f && filteredSpeedMps > 2.5 -> {
+                            geomSpeedMps * 0.75 + filteredSpeedMps * 0.25
+                        }
+                        // Doppler spike far above physical distance traveled over a clean >= 0.7s interval
+                        dtSec >= 0.7 && accuracy <= 14f && abs(rawDopplerMps - geomSpeedMps) > maxOf(4.2, speedAccMps * 2.2) -> {
+                            // Blend toward geometric displacement speed to suppress single-sample multipath spikes
+                            rawDopplerMps * 0.42 + geomSpeedMps * 0.58
+                        }
+                        // High-confidence GNSS Doppler (most accurate real-time vehicle speed sensor)
+                        speedAccMps <= 1.6 && accuracy <= 16f -> {
+                            rawDopplerMps * 0.84 + geomSpeedMps * 0.16
+                        }
+                        else -> {
+                            rawDopplerMps * 0.65 + geomSpeedMps * 0.35
+                        }
+                    }
+                }
+                rawDopplerMps != null -> rawDopplerMps
+                geomSpeedMps != null && accuracy <= 22f -> geomSpeedMps
+                else -> if (hasSpeedState && dtSec < 2.0) filteredSpeedMps * 0.8 else 0.0
+            }
+
+            // Vehicle physics acceleration & deceleration limiter (prevents impossible 1-second jumps)
+            val physicsBoundedMps = if (hasSpeedState && dtSec > 0.0 && !isStationary) {
+                val maxAccelStep = 5.4 * dtSec // ~19.4 km/h per second max acceleration
+                val maxDecelStep = 8.8 * dtSec // ~31.6 km/h per second max hard braking
+                fusedInstantSpeedMps.coerceIn(
+                    (filteredSpeedMps - maxDecelStep).coerceAtLeast(0.0),
+                    filteredSpeedMps + maxAccelStep
+                )
+            } else {
+                fusedInstantSpeedMps
+            }
+
+            // Short 3-sample median-weighted stabilizer + adaptive EMA
+            if (isStationary) {
+                recentSpeedWindow.clear()
+                filteredSpeedMps = if (filteredSpeedMps < 1.1) 0.0 else filteredSpeedMps * 0.32
+                if (filteredSpeedMps < 0.65) filteredSpeedMps = 0.0
+            } else {
+                if (recentSpeedWindow.size >= 3) {
+                    recentSpeedWindow.removeFirst()
+                }
+                recentSpeedWindow.addLast(physicsBoundedMps)
+                val medianMps = if (recentSpeedWindow.size == 3) {
+                    val s = recentSpeedWindow.sorted()
+                    s[1] * 0.45 + physicsBoundedMps * 0.55
+                } else {
+                    physicsBoundedMps
+                }
+
+                if (!hasSpeedState) {
+                    filteredSpeedMps = medianMps
+                    hasSpeedState = true
+                } else {
+                    val deltaMps = abs(medianMps - filteredSpeedMps)
+                    val alpha = when {
+                        // Fast response during real acceleration or braking
+                        deltaMps >= 2.2 -> 0.68
+                        deltaMps >= 1.0 -> 0.52
+                        // Smooth, rock-steady readout while cruising at constant speed
+                        else -> 0.34
+                    }
+                    filteredSpeedMps += (medianMps - filteredSpeedMps) * alpha
+                }
+            }
+
+            val cleanSpeedMps = if (filteredSpeedMps < 0.55) 0.0 else filteredSpeedMps
+            val kmh = (cleanSpeedMps * 3.6).roundToInt().coerceIn(0, 380)
+
+            val rawBearing = if (loc.hasBearing()) loc.bearing else null
             val resolvedHeading = when {
-                rawBearing != null && computedSpeedMps >= 1.2 -> rawBearing.toDouble()
+                rawBearing != null && cleanSpeedMps >= 1.3 -> rawBearing.toDouble()
                 pLat != null && pLng != null && movedMeters >= 2.2 -> {
                     SectorSpeedEngine.bearingDegrees(pLat, pLng, lat, lng)
                 }
                 else -> lastHeading
             }
 
-            if (movedMeters >= 1.5 || prevLat == null) {
-                prevLat = lat
-                prevLng = lng
-                prevTimeMs = nowMs
-            }
+            prevLat = lat
+            prevLng = lng
+            prevFixElapsedNs = if (fixElapsedNs > 0L) fixElapsedNs else SystemClock.elapsedRealtimeNanos()
+            prevWallTimeMs = nowMs
             lastHeading = resolvedHeading
 
             trySend(
@@ -92,7 +215,7 @@ class LocationTracker(context: Context) {
                     latitude = lat,
                     longitude = lng,
                     speedKmh = kmh,
-                    speedMps = computedSpeedMps,
+                    speedMps = cleanSpeedMps,
                     heading = resolvedHeading,
                     accuracyMeters = accuracy,
                     timestampMs = nowMs
@@ -103,25 +226,13 @@ class LocationTracker(context: Context) {
         val callback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 val loc = result.lastLocation ?: return
-                emitLocation(
-                    lat = loc.latitude,
-                    lng = loc.longitude,
-                    rawSpeedMps = if (loc.hasSpeed()) loc.speed else null,
-                    rawBearing = if (loc.hasBearing()) loc.bearing else null,
-                    accuracy = if (loc.hasAccuracy()) loc.accuracy else 15f
-                )
+                emitLocation(loc = loc, isInitialCachedFix = false)
             }
         }
 
         client.lastLocation.addOnSuccessListener { loc ->
             if (loc != null) {
-                emitLocation(
-                    lat = loc.latitude,
-                    lng = loc.longitude,
-                    rawSpeedMps = if (loc.hasSpeed()) loc.speed else null,
-                    rawBearing = if (loc.hasBearing()) loc.bearing else null,
-                    accuracy = if (loc.hasAccuracy()) loc.accuracy else 20f
-                )
+                emitLocation(loc = loc, isInitialCachedFix = true)
             }
         }
 

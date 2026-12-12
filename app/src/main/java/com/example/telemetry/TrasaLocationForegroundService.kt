@@ -33,14 +33,19 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
 /**
- * Foreground location service that keeps live GPS tracking and friend location sharing
- * running smoothly even when the phone screen is turned off or locked.
+ * Persistent foreground service that keeps:
+ * 1) Real-time Firestore notification watchers (chat messages, friend requests, Spot/Meet attendance)
+ *    alive even when the app is minimized or swiped closed from Recents.
+ * 2) Live GPS tracking and friend location sharing running smoothly when location permission is granted.
  */
 class TrasaLocationForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var locationJob: Job? = null
     private var syncObserversJob: Job? = null
+
+    @Volatile
+    private var sharingActive: Boolean = true
 
     @Volatile
     private var cachedProfile: UserProfile? = null
@@ -61,6 +66,7 @@ class TrasaLocationForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        TrasaNotificationHelper.ensureChannels(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -70,38 +76,56 @@ class TrasaLocationForegroundService : Service() {
             return START_NOT_STICKY
         }
 
+        if (intent != null && intent.hasExtra(EXTRA_SHARING_ACTIVE)) {
+            sharingActive = intent.getBooleanExtra(EXTRA_SHARING_ACTIVE, true)
+        }
+
         val hasLocationPerm =
             ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
                 ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-        if (!hasLocationPerm) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
         try {
-            val notification = buildNotification()
+            val notification = buildNotification(hasLocationPerm && sharingActive)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
+                val fgType = if (hasLocationPerm) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-                )
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                } else {
+                    0
+                }
+                if (fgType != 0) {
+                    startForeground(NOTIFICATION_ID, notification, fgType)
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Could not start foreground location service: ${e.message}")
+            Log.w(TAG, "Could not start foreground service: ${e.message}")
             stopSelf()
             return START_NOT_STICKY
         }
 
-        startBackgroundTracking()
+        startBackgroundWatchersAndTracking(hasLocationPerm)
         return START_STICKY
     }
 
-    private fun startBackgroundTracking() {
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+        if (!uid.isNullOrBlank()) {
+            TrasaNotificationHelper.ensureBackgroundWatchers(applicationContext, uid)
+            startServiceAlways(applicationContext, sharingActive)
+        }
+    }
+
+    private fun startBackgroundWatchersAndTracking(hasLocationPerm: Boolean) {
         val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull() ?: return
+        // Ensure real-time notification listeners (chat messages, friend requests, meets) stay alive in background
+        TrasaNotificationHelper.ensureBackgroundWatchers(applicationContext, uid)
+
         val repo = runCatching { TrasaRepository(this) }.getOrNull() ?: return
 
         if (syncObserversJob?.isActive != true) {
@@ -125,6 +149,12 @@ class TrasaLocationForegroundService : Service() {
             }
         }
 
+        if (!hasLocationPerm || !sharingActive) {
+            locationJob?.cancel()
+            locationJob = null
+            return
+        }
+
         if (locationJob?.isActive == true) return
         val tracker = LocationTracker(applicationContext)
         locationJob = serviceScope.launch {
@@ -132,7 +162,9 @@ class TrasaLocationForegroundService : Service() {
                 .catch { e -> Log.w(TAG, "Background GPS flow error: ${e.message}") }
                 .collect { sample ->
                     NavigationStateBridge.emitBackgroundGps(sample)
-                    publishBackgroundLocationIfDue(repo, uid, sample)
+                    if (sharingActive) {
+                        publishBackgroundLocationIfDue(repo, uid, sample)
+                    }
                 }
         }
     }
@@ -151,7 +183,6 @@ class TrasaLocationForegroundService : Service() {
         val car = cachedActiveCar
         val friends = cachedFriendUids
 
-        // Check nearby Meet/Spot (<= 180m), Garage (<= 130m), or Home (<= 130m)
         val nearbyMeet = cachedMeets.firstOrNull { meet ->
             SectorSpeedEngine.haversineMeters(sample.latitude, sample.longitude, meet.latitude, meet.longitude) <= 180.0
         }
@@ -202,10 +233,10 @@ class TrasaLocationForegroundService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "TRASA Foninė Lokacija ir Navigacija",
+                "TRASA Foninė Lokacija ir Pranešimai",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Atnaujina jūsų vietą draugams ir greičio sektorius net užrakinus ekraną"
+                description = "Atnaujina vietą draugams, greičio sektorius ir priima žinutes fone"
                 setShowBadge(false)
             }
             val nm = getSystemService(NotificationManager::class.java)
@@ -213,7 +244,7 @@ class TrasaLocationForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(locationActive: Boolean): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -224,10 +255,21 @@ class TrasaLocationForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val title = if (locationActive) {
+            "TRASA • Gyva lokacija ir pranešimai įjungti"
+        } else {
+            "TRASA • Foniniai pranešimai aktyvūs"
+        }
+        val subtitle = if (locationActive) {
+            "Lokacija, greičio sektoriai ir draugų žinutės veikia fone"
+        } else {
+            "Žinutės, draugų kvietimai ir meetų pranešimai veikia fone"
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("TRASA • Gyva lokacija įjungta")
-            .setContentText("Lokacija ir greičio sektoriai atnaujinami fone")
+            .setContentTitle(title)
+            .setContentText(subtitle)
             .setContentIntent(pendingOpen)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -240,16 +282,19 @@ class TrasaLocationForegroundService : Service() {
         private const val CHANNEL_ID = "trasa_live_location_channel"
         private const val NOTIFICATION_ID = 4041
         private const val ACTION_STOP = "com.example.telemetry.STOP_FG_LOCATION"
+        private const val EXTRA_SHARING_ACTIVE = "extra_sharing_active"
 
-        fun startIfPermitted(context: Context) {
-            val hasPerm =
-                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            if (!hasPerm) return
+        fun startServiceAlways(context: Context, sharingActive: Boolean = true) {
             runCatching {
-                val intent = Intent(context.applicationContext, TrasaLocationForegroundService::class.java)
+                val intent = Intent(context.applicationContext, TrasaLocationForegroundService::class.java).apply {
+                    putExtra(EXTRA_SHARING_ACTIVE, sharingActive)
+                }
                 ContextCompat.startForegroundService(context.applicationContext, intent)
             }
+        }
+
+        fun startIfPermitted(context: Context) {
+            startServiceAlways(context, sharingActive = true)
         }
 
         fun stop(context: Context) {

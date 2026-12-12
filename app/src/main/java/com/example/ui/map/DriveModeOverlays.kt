@@ -86,6 +86,7 @@ import com.example.data.NavigationRoute
 import com.example.data.RoadAlert
 import com.example.data.RouteStep
 import com.example.data.UpcomingRoadAlert
+import com.example.data.WazeAlertCategory
 import com.example.telemetry.SectorSpeedEngine
 import com.example.ui.theme.AcidLime
 import com.example.ui.theme.AmberFlash
@@ -240,7 +241,8 @@ fun UpcomingRoadAlertHudCard(
 ) {
     val alert = upcoming.alert
     val type = alert.typeEnum()
-    val accent = alertAccentColor(type)
+    val accent = alertItemAccentColor(alert)
+    val labelTitle = alert.wazeCategory?.labelLt ?: type.labelLt
     val passed = upcoming.passedAtMs > 0L
 
     Surface(
@@ -265,8 +267,8 @@ fun UpcomingRoadAlertHudCard(
                         .border(1.5.dp, accent, CircleShape)
                 ) {
                     Icon(
-                        imageVector = alertIcon(type),
-                        contentDescription = type.labelLt,
+                        imageVector = alertItemIcon(alert),
+                        contentDescription = labelTitle,
                         tint = accent,
                         modifier = Modifier.size(24.dp)
                     )
@@ -274,7 +276,7 @@ fun UpcomingRoadAlertHudCard(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (passed) "${type.labelLt.uppercase()} • PRAVAŽIUOTA" else "${type.labelLt.uppercase()} PRIEKYJE",
+                        text = if (passed) "${labelTitle.uppercase()} • PRAVAŽIUOTA" else "${labelTitle.uppercase()} PRIEKYJE",
                         style = MaterialTheme.typography.labelSmall,
                         color = accent,
                         fontWeight = FontWeight.ExtraBold
@@ -291,6 +293,7 @@ fun UpcomingRoadAlertHudCard(
                     val subtitle = when {
                         alert.note.isNotBlank() -> alert.note
                         alert.isOfficialKtvis -> "Oficialus KTVIS matuoklis"
+                        alert.isWazeLive -> "Gyvas Waze vartotojų pranešimas"
                         else -> "Pranešė ${alert.reporterName}"
                     }
                     Text(
@@ -320,7 +323,7 @@ fun UpcomingRoadAlertHudCard(
                     .clip(RoundedCornerShape(4.dp))
             )
 
-            if (!alert.isOfficialKtvis) {
+            if (!alert.isOfficialKtvis && !alert.isWazeLive) {
                 Spacer(Modifier.height(9.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -513,12 +516,15 @@ fun TopAddressSearchBar(
 }
 
 /**
- * Unified Map Layers & Locations Filter Bottom Sheet Content (KTVIS, eismoinfo.lt, Car Washes, Fuel, Parking, Meets).
+ * Unified Map Layers & Locations Filter Bottom Sheet Content (KTVIS, Waze, eismoinfo.lt, Car Washes, Fuel, Parking, Meets).
  */
 @Composable
 fun MapFiltersSheetContent(
     ktvisEnabled: Boolean,
     ktvisLoading: Boolean,
+    enabledWazeCategories: Set<WazeAlertCategory>,
+    wazeCounts: Map<WazeAlertCategory, Int>,
+    wazeLoading: Boolean,
     enabledEismoinfoCategories: Set<EismoinfoCategory>,
     eismoinfoCounts: Map<EismoinfoCategory, Int>,
     eismoinfoLoading: Boolean,
@@ -527,6 +533,8 @@ fun MapFiltersSheetContent(
     showMeets: Boolean,
     meetsCount: Int,
     onToggleKtvis: () -> Unit,
+    onToggleWazeCategory: (WazeAlertCategory) -> Unit,
+    onRefreshWaze: () -> Unit,
     onToggleEismoinfoCategory: (EismoinfoCategory) -> Unit,
     onRefreshEismoinfo: () -> Unit,
     onTogglePoiType: (AutomotivePoiType) -> Unit,
@@ -551,7 +559,7 @@ fun MapFiltersSheetContent(
                     color = TextPrimary
                 )
                 Text(
-                    text = "Pasirink, kurias vietas, matuoklius ir eismoinfo.lt sluoksnius rodyti.",
+                    text = "Pasirink, kurias vietas, Waze pranešimus, KTVIS ir eismoinfo.lt rodyti.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
@@ -572,6 +580,55 @@ fun MapFiltersSheetContent(
             onToggle = onToggleKtvis,
             testTag = "filter_toggle_ktvis"
         )
+
+        Spacer(Modifier.height(14.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = if (wazeLoading) "WAZE GYVI PRANEŠIMAI (ATNAUJINAMA...)" else "WAZE GYVI PRANEŠIMAI",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color(0xFF38BDF8),
+                fontWeight = FontWeight.ExtraBold
+            )
+            TextButton(
+                onClick = onRefreshWaze,
+                enabled = !wazeLoading,
+                modifier = Modifier.testTag("refresh_waze_button")
+            ) {
+                Icon(Icons.Filled.Refresh, contentDescription = "Atnaujinti Waze", tint = AcidLime, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Atnaujinti", color = AcidLime, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+
+        val wazeDescriptions = mapOf(
+            WazeAlertCategory.POLICE to "Gyvi Waze vartotojų pranešimai apie policijos ekipažus",
+            WazeAlertCategory.HAZARD to "Kliūtys kelyje, sustoję automobiliai, duobės ir pavojai",
+            WazeAlertCategory.ACCIDENT to "Eismo įvykiai ir avarijos kelyje",
+            WazeAlertCategory.JAM to "Eismo spūstys ir sulėtėjęs eismas",
+            WazeAlertCategory.ROAD_WORKS to "Waze pažymėti kelio darbai ir uždarymai"
+        )
+
+        WazeAlertCategory.entries.forEachIndexed { idx, category ->
+            val count = wazeCounts[category] ?: 0
+            val titleWithCount = if (count > 0) "${category.labelLt} ($count)" else category.labelLt
+            MapFilterToggleRow(
+                title = titleWithCount,
+                subtitle = wazeDescriptions[category].orEmpty(),
+                icon = wazeIcon(category),
+                accent = wazeAccentColor(category),
+                checked = category in enabledWazeCategories,
+                onToggle = { onToggleWazeCategory(category) },
+                testTag = "filter_toggle_waze_${category.name.lowercase()}"
+            )
+            if (idx < WazeAlertCategory.entries.lastIndex) {
+                Spacer(Modifier.height(8.dp))
+            }
+        }
 
         Spacer(Modifier.height(14.dp))
         Row(
@@ -601,11 +658,11 @@ fun MapFiltersSheetContent(
             EismoinfoCategory.ROAD_WORKS to "Remontai, uždarymai ir laikini greičio ribojimai",
             EismoinfoCategory.WEATHER_STATIONS to "Oro ir dangos temperatūra, vėjas, kelio būklė",
             EismoinfoCategory.ROAD_CAMERAS to "Tiesioginiai valstybinių kelių kamerų vaizdai",
-            EismoinfoCategory.DRIVING_CONDITIONS to "Slidžios atkarpos, žiemos sąlygos ir įvykiai",
             EismoinfoCategory.TRAFFIC_INTENSITY to "Vidutinis srauto greitis ir automobilių skaičius"
         )
 
-        EismoinfoCategory.entries.forEachIndexed { idx, category ->
+        val visibleEismoCategories = EismoinfoCategory.entries.filter { it != EismoinfoCategory.DRIVING_CONDITIONS }
+        visibleEismoCategories.forEachIndexed { idx, category ->
             val count = eismoinfoCounts[category] ?: 0
             val titleWithCount = if (count > 0) "${category.labelLt} ($count)" else category.labelLt
             MapFilterToggleRow(
@@ -617,7 +674,7 @@ fun MapFiltersSheetContent(
                 onToggle = { onToggleEismoinfoCategory(category) },
                 testTag = "filter_toggle_eismo_${category.name.lowercase()}"
             )
-            if (idx < EismoinfoCategory.entries.lastIndex) {
+            if (idx < visibleEismoCategories.lastIndex) {
                 Spacer(Modifier.height(8.dp))
             }
         }
